@@ -44,21 +44,21 @@ struct Palette {
 
 fn palette() -> Palette {
     Palette {
-        bg: Color::srgb(0x070A0F),
-        sidebar: Color::srgb(0x090E15),
-        panel: Color::srgb(0x0D141F),
-        panel_hover: Color::srgb(0x131E2D),
-        line: Color::srgb(0x1C2737),
-        line_soft: Color::srgb(0x131B26),
-        input: Color::srgb(0x080D14),
+        bg: Color::srgb(0x0B0F14),
+        sidebar: Color::srgb(0x0D1219),
+        panel: Color::srgb(0x121923),
+        panel_hover: Color::srgb(0x182231),
+        line: Color::srgb(0x263140),
+        line_soft: Color::srgb(0x1A2430),
+        input: Color::srgb(0x0A0F16),
         text: Color::srgb(0xE9EFF8),
         muted: Color::srgb(0x8C99AB),
         faint: Color::srgb(0x5B6879),
-        accent: Color::srgb(0x2F8CFF),
+        accent: Color::srgb(0x4B9BFF),
         accent_ink: Color::srgb(0xFFFFFF),
         danger: Color::srgb(0xE5484D),
         danger_ink: Color::srgb(0xFFFFFF),
-        art: Color::srgb(0x2F8CFF).alpha(0.22),
+        art: Color::srgb(0x4B9BFF).alpha(0.13),
     }
 }
 
@@ -261,9 +261,9 @@ fn sidebar(s: &App, p: &Palette) -> El {
     }
 
     let note = if s.demo {
-        "Demo data. No hardware is touched."
+        "Demo mode uses a virtual reader."
     } else {
-        "Labels stay on this PC."
+        "Names stay on this PC."
     };
 
     let mut brand = row()
@@ -288,12 +288,12 @@ fn sidebar(s: &App, p: &Palette) -> El {
 
     col()
         .key("sidebar")
-        .w(256.0)
+        .w(248.0)
         .h_full()
         .min_h(0.0)
-        .px(14.0)
-        .py(18.0)
-        .gap(12.0)
+        .px(16.0)
+        .py(16.0)
+        .gap(10.0)
         .fill(p.sidebar)
         .child(brand)
         .child(
@@ -417,8 +417,8 @@ fn main_panel(s: &App, p: &Palette, lv: &LocalView) -> El {
                     [0.82, 0.30],
                     [430.0, 360.0],
                     [
-                        (0.0, p.accent.alpha(0.18)),
-                        (0.45, p.accent.alpha(0.06)),
+                        (0.0, p.accent.alpha(0.11)),
+                        (0.45, p.accent.alpha(0.035)),
                         (1.0, Color::TRANSPARENT),
                     ],
                 )
@@ -442,7 +442,7 @@ fn main_panel(s: &App, p: &Palette, lv: &LocalView) -> El {
         .grow(1.0)
         .min_h(0.0)
         .gap(10.0)
-        .child(section_head(s, p))
+        .child(section_head(p))
         .child(add_row(s, p, lv));
     if let Some(confirm) = pending_delete(s, p, lv) {
         prints = prints.child(confirm);
@@ -457,7 +457,7 @@ fn main_panel(s: &App, p: &Palette, lv: &LocalView) -> El {
             .min_h(0.0)
             .px(32.0)
             .py(22.0)
-            .gap(18.0)
+            .gap(15.0)
             .child(main_header(s, p))
             .child(test_section(s, p))
             .child(
@@ -609,18 +609,13 @@ fn test_section(s: &App, p: &Palette) -> El {
 
 // ------------------------------------------------------------------ fingerprints
 
-fn section_head(s: &App, p: &Palette) -> El {
+fn section_head(p: &Palette) -> El {
     row()
         .key("prints-head")
         .w_full()
         .gap(8.0)
         .center_y()
         .child(text("Fingerprints").font(SECTION).color(p.text))
-        .child(
-            text(format!("{}", s.prints.len()))
-                .font(MONO)
-                .color(p.faint),
-        )
 }
 
 fn add_row(s: &App, p: &Palette, lv: &LocalView) -> El {
@@ -631,7 +626,7 @@ fn add_row(s: &App, p: &Palette, lv: &LocalView) -> El {
     } else if s.busy {
         "Wait for the current operation to finish"
     } else {
-        "Name this fingerprint…"
+        "Fingerprint name"
     };
     row()
         .key("add-row")
@@ -683,7 +678,7 @@ fn pending_delete(s: &App, p: &Palette, lv: &LocalView) -> Option<El> {
                         .color(p.text),
                 )
                 .child(
-                    text("This permanently removes the fingerprint from Windows and cannot be undone.")
+                    text("This removes the fingerprint from Windows permanently.")
                         .font(SMALL)
                         .color(p.muted)
                         .wrap(),
@@ -725,12 +720,8 @@ fn prints_list(s: &App, p: &Palette, lv: &LocalView) -> El {
         .key("prints-no-reader");
     }
     if s.prints.is_empty() {
-        return empty_prints(
-            "No fingerprints saved",
-            "Type a name above and choose Add to enroll one.",
-            p,
-        )
-        .key("prints-empty");
+        return empty_prints("No fingerprints saved", "Enter a name and select Add.", p)
+            .key("prints-empty");
     }
 
     let mut list = col().key("prints-list-inner").w_full().gap(6.0);
@@ -776,7 +767,7 @@ fn print_row(slot: u8, name: &String, s: &App, p: &Palette, lv: &LocalView) -> E
     let mut card = row()
         .key(format!("print-{slot}"))
         .w_full()
-        .h(52.0)
+        .h(48.0)
         .px(10.0)
         .gap(10.0)
         .center_y()
@@ -798,20 +789,18 @@ fn print_row(slot: u8, name: &String, s: &App, p: &Palette, lv: &LocalView) -> E
             p.panel.mix(p.accent, 0.11)
         } else {
             p.panel_hover
-        })
-        .child(slot_badge(slot, matched, p))
-        .child(
-            col()
-                .key("print-copy")
-                .grow(1.0)
-                .gap(1.0)
-                .child(text(name).font(ITEM).color(p.text).grow(1.0))
-                .child(
-                    text(format!("Slot {slot:02}"))
-                        .font(MONO)
-                        .color(if matched { p.accent } else { p.faint }),
-                ),
-        );
+        });
+
+    let mut title = text(name)
+        .key("print-copy")
+        .font(ITEM)
+        .color(p.text)
+        .grow(1.0);
+    if name != &format!("Slot {slot}") {
+        card = card.child(slot_badge(slot, matched, p));
+        title = title.label(format!("{name}, slot {slot}"));
+    }
+    card = card.child(title);
 
     if matched {
         card = card.child(el().size(6.0, 6.0).radius(3.0).fill(p.accent).a11y_hidden());
