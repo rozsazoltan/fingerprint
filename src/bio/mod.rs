@@ -49,14 +49,21 @@ pub enum Enrollment {
     Existing,
 }
 
+pub enum Progress {
+    Message(String),
+    Capture { accepted: usize },
+    Rejected(u32),
+    Saving,
+}
+
 #[derive(Clone)]
 pub struct Control {
     cancel: Arc<AtomicBool>,
-    progress: Arc<dyn Fn(String) + Send + Sync>,
+    progress: Arc<dyn Fn(Progress) + Send + Sync>,
 }
 
 impl Control {
-    pub fn new(progress: impl Fn(String) + Send + Sync + 'static) -> Self {
+    pub fn new(progress: impl Fn(Progress) + Send + Sync + 'static) -> Self {
         Self {
             cancel: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(progress),
@@ -74,8 +81,8 @@ impl Control {
         }
         Ok(())
     }
-    pub fn report(&self, message: impl Into<String>) {
-        (self.progress)(message.into());
+    pub fn report(&self, progress: Progress) {
+        (self.progress)(progress);
     }
 }
 
