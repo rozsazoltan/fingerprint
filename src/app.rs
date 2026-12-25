@@ -446,28 +446,29 @@ impl App {
                         {
                             let found = self.data[index].unit.clone();
                             let name = self.label_name(&found, slot);
-                            let title = found.title();
                             self.selected = index;
                             self.matched = Some(slot);
                             self.rebuild_prints();
-                            format!("Identified: {name} — {title}, reader {unit}, slot {slot} (0x{slot:02X})")
+                            format!("Identified: {name} — slot {slot} (0x{slot:02X})")
                         } else {
                             self.matched = None;
-                            format!("Matched reader {unit}, slot {slot}, but it is not in the reader list. Refresh and try again.")
+                            format!("Finger detected, but its reader #{unit} is missing from the list. Refresh and try again.")
                         }
                     }
                     Ok(Identification::NoMatch) => {
-                        "No match: fingerprint not recognized by WinBio.".into()
+                        self.matched = None;
+                        "Finger detected, but it is not saved on this reader.".into()
                     }
                     Ok(Identification::BadCapture(code)) => {
+                        self.matched = None;
                         format!(
-                            "Bad capture: {} ({code}). Lift your finger and try again.",
+                            "Finger detected, but the scan failed: {} ({code}). Lift your finger and try again.",
                             crate::bio::reject_hint(code)
                         )
                     }
                     Ok(Identification::OtherAccount) => {
                         self.matched = None;
-                        "Matched a fingerprint enrolled to another Windows account. No identity shown.".into()
+                        "Finger detected, but it is saved to another Windows account.".into()
                     }
                     Err(error) if error.contains("Operation cancelled") => {
                         "Identification cancelled.".into()
@@ -544,7 +545,7 @@ impl App {
         } else if self.data.iter().any(|reader| reader.slots.is_err()) {
             "Some readers could not be read. Select another reader or refresh.".into()
         } else {
-            "Ready. Select a reader to manage its fingerprints.".into()
+            "Ready to manage fingerprints.".into()
         }
     }
 

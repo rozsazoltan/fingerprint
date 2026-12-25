@@ -1,84 +1,64 @@
-//! The Rune desktop interface: one window, one selected reader, and every action the backend
-//! exposes. Visual language: warm graphite, acid-lime primary, calm mint signal, coral danger.
+//! The Rune desktop interface: a quiet blue/black manager for readers, saved fingerprints,
+//! naming and identification tests.
 
 use crate::app::App;
 
 use rune::{
-    col, el, row, spacer, text, AppSpec, Color, Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx,
-    WakeKey,
+    col, el, row, spacer, text, AppSpec, Color, Cx, El, Image, ImageCache, Key, KeyEvent,
+    ScrollSpec, SurfaceFit, TextStyle, Tx, WakeKey,
 };
-use std::{cell::RefCell, time::Duration};
+use std::{cell::RefCell, sync::Arc, time::Duration};
 
 // ------------------------------------------------------------------ type
 
-const DISPLAY: TextStyle = TextStyle::new(28.0, 700.0).lh(32.0).tracking(-0.6);
-const CARD_TITLE: TextStyle = TextStyle::new(21.0, 700.0).lh(25.0).tracking(-0.3);
-const BRAND: TextStyle = TextStyle::new(20.0, 700.0).lh(24.0).tracking(-0.4);
-const ITEM: TextStyle = TextStyle::new(14.0, 600.0).lh(18.0);
+const TITLE: TextStyle = TextStyle::new(23.0, 600.0).lh(28.0).tracking(-0.4);
+const BRAND: TextStyle = TextStyle::new(15.0, 600.0).lh(20.0).tracking(-0.1);
+const SECTION: TextStyle = TextStyle::new(14.0, 600.0).lh(18.0);
+const ITEM: TextStyle = TextStyle::new(13.5, 500.0).lh(18.0);
 const BODY: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
 const SMALL: TextStyle = TextStyle::new(12.0, 500.0).lh(17.0);
-const OVERLINE: TextStyle = TextStyle::new(10.5, 700.0).lh(14.0).tracking(1.25);
-const MONO: TextStyle = TextStyle::new(11.0, 600.0).mono().tracking(0.5);
+const LABEL: TextStyle = TextStyle::new(10.5, 600.0).lh(14.0).tracking(0.9);
+const MONO: TextStyle = TextStyle::new(10.5, 600.0).mono().tracking(0.3);
 const BTN: TextStyle = TextStyle::new(12.5, 600.0).lh(16.0);
-const BTN_SMALL: TextStyle = TextStyle::new(11.5, 600.0).lh(15.0);
+const BTN_SMALL: TextStyle = TextStyle::new(11.5, 500.0).lh(15.0);
 
 // ------------------------------------------------------------------ palette
 
 struct Palette {
     bg: Color,
+    sidebar: Color,
     panel: Color,
-    panel2: Color,
+    panel_hover: Color,
     line: Color,
+    line_soft: Color,
+    input: Color,
     text: Color,
     muted: Color,
     faint: Color,
     accent: Color,
     accent_ink: Color,
-    signal: Color,
-    signal_ink: Color,
     danger: Color,
     danger_ink: Color,
-    input: Color,
-    hover: Color,
+    art: Color,
 }
 
-fn palette(dark: bool) -> Palette {
-    if dark {
-        Palette {
-            bg: Color::srgb(0x0B0E11),
-            panel: Color::srgb(0x12171E),
-            panel2: Color::srgb(0x1A212B),
-            line: Color::srgb(0x29323D),
-            text: Color::srgb(0xF3EFE6),
-            muted: Color::srgb(0x9AA5B1),
-            faint: Color::srgb(0x66727E),
-            accent: Color::srgb(0xD7FF5A),
-            accent_ink: Color::srgb(0x101605),
-            signal: Color::srgb(0x6FE7C8),
-            signal_ink: Color::srgb(0x061711),
-            danger: Color::srgb(0xFF7B6B),
-            danger_ink: Color::srgb(0x1C0705),
-            input: Color::srgb(0x0D1217),
-            hover: Color::srgb(0x202833),
-        }
-    } else {
-        Palette {
-            bg: Color::srgb(0xEFEAE0),
-            panel: Color::srgb(0xFBF9F4),
-            panel2: Color::srgb(0xF3EEE4),
-            line: Color::srgb(0xD8D0C1),
-            text: Color::srgb(0x171A1D),
-            muted: Color::srgb(0x5B646D),
-            faint: Color::srgb(0x8A9097),
-            accent: Color::srgb(0x2E5B2A),
-            accent_ink: Color::srgb(0xFFFFFF),
-            signal: Color::srgb(0x0D7258),
-            signal_ink: Color::srgb(0xFFFFFF),
-            danger: Color::srgb(0xB43A2F),
-            danger_ink: Color::srgb(0xFFFFFF),
-            input: Color::srgb(0xFFFFFF),
-            hover: Color::srgb(0xE8E2D6),
-        }
+fn palette() -> Palette {
+    Palette {
+        bg: Color::srgb(0x070A0F),
+        sidebar: Color::srgb(0x090E15),
+        panel: Color::srgb(0x0D141F),
+        panel_hover: Color::srgb(0x131E2D),
+        line: Color::srgb(0x1C2737),
+        line_soft: Color::srgb(0x131B26),
+        input: Color::srgb(0x080D14),
+        text: Color::srgb(0xE9EFF8),
+        muted: Color::srgb(0x8C99AB),
+        faint: Color::srgb(0x5B6879),
+        accent: Color::srgb(0x2F8CFF),
+        accent_ink: Color::srgb(0xFFFFFF),
+        danger: Color::srgb(0xE5484D),
+        danger_ink: Color::srgb(0xFFFFFF),
+        art: Color::srgb(0x2F8CFF).alpha(0.22),
     }
 }
 
@@ -116,6 +96,20 @@ impl Local {
 
 thread_local! {
     static LOCAL: RefCell<Local> = const { RefCell::new(Local::new()) };
+    static ART: RefCell<Option<(ImageCache, Image)>> = const { RefCell::new(None) };
+}
+
+fn art_image() -> Option<Image> {
+    ART.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let cache = ImageCache::new(Arc::new(|| {}));
+            let image = cache.load(&include_bytes!("../assets/fingerprint.svg")[..]);
+            let _ = image.wait();
+            *slot = Some((cache, image));
+        }
+        slot.as_ref().map(|(_, image)| image.clone())
+    })
 }
 
 struct LocalView {
@@ -193,17 +187,16 @@ fn clear_delete() {
 
 pub fn run() {
     LOCAL.with(|cell| cell.borrow_mut().reset());
+    let _ = art_image();
     rune::run(AppSpec::<App> {
         title: "Fingerprint".into(),
-        size: (1060.0, 760.0),
-        min_size: Some((900.0, 640.0)),
+        size: (1040.0, 720.0),
+        min_size: Some((880.0, 600.0)),
         poll: Some(poll),
-        ..AppSpec::new("Fingerprint", (1060.0, 760.0), App::new, view)
+        ..AppSpec::new("Fingerprint", (1040.0, 720.0), App::new, view)
     });
 }
 
-/// Background work finishes on worker threads; poll the channel and keep a light timer alive so
-/// the window also notices later completion the moment it lands.
 fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     let changed = s.poll();
     let wait = if s.busy || s.cancellable { 70 } else { 250 };
@@ -211,145 +204,36 @@ fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn view(s: &App, cx: &mut Cx<App>) -> El {
-    let p = palette(cx.system_dark());
+fn view(s: &App, _cx: &mut Cx<App>) -> El {
+    let p = palette();
     let lv = sync_local(s);
-    col()
-        .key("root")
-        .w_full()
-        .h_full()
-        .fill(p.bg)
-        .child(header(s, &p))
-        .child(
-            el().key("header-rule")
-                .w_full()
-                .h(1.0)
-                .fill(p.line)
-                .a11y_hidden(),
-        )
-        .child(
-            row()
-                .key("body")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(sidebar(s, &p, &lv))
-                .child(
-                    el().key("sidebar-rule")
-                        .w(1.0)
-                        .h_full()
-                        .fill(p.line)
-                        .a11y_hidden(),
-                )
-                .child(main_panel(s, &p, &lv)),
-        )
-}
-
-// ------------------------------------------------------------------ header
-
-fn header(s: &App, p: &Palette) -> El {
-    let mut right = row().gap(12.0).center_y();
-    if s.demo {
-        right = right.child(chip("DEMO DATA", p.accent_ink, p.accent));
-    }
-    right = right
-        .child(status_pill(s, p))
-        .child(el().w(1.0).h(32.0).fill(p.line).a11y_hidden())
-        .child(stat("READERS", s.readers.len().to_string(), p))
-        .child(stat("PRINTS", s.prints.len().to_string(), p));
-
-    row()
-        .key("header")
-        .w_full()
-        .h(88.0)
-        .px(28.0)
-        .gap(14.0)
-        .center_y()
-        .fill(p.panel)
-        .gradient(p.panel, p.panel.mix(p.accent, 0.025))
-        .child(logo(p))
-        .child(
-            col()
-                .key("brand")
-                .gap(2.0)
-                .child(text("Fingerprint").font(BRAND).color(p.text))
-                .child(
-                    text("LOCAL BIOMETRIC MANAGER")
-                        .font(OVERLINE)
-                        .color(p.muted),
-                ),
-        )
-        .child(spacer())
-        .child(right)
-}
-
-fn logo(p: &Palette) -> El {
-    col()
-        .key("logo")
-        .size(42.0, 42.0)
-        .radius(12.0)
-        .fill(p.accent)
-        .center()
-        .gap(4.0)
-        .a11y_hidden()
-        .child(el().w(20.0).h(3.0).radius(1.5).fill(p.accent_ink))
-        .child(el().w(13.0).h(3.0).radius(1.5).fill(p.accent_ink))
-        .child(el().w(20.0).h(3.0).radius(1.5).fill(p.accent_ink))
-        .child(el().w(16.0).h(3.0).radius(1.5).fill(p.accent_ink))
-}
-
-fn stat(label: &str, value: String, p: &Palette) -> El {
-    col()
-        .gap(1.0)
-        .child(
-            text(value)
-                .font(TextStyle::new(18.0, 700.0).lh(22.0))
-                .color(p.text),
-        )
-        .child(text(label).font(OVERLINE).color(p.muted))
-}
-
-fn status_pill(s: &App, p: &Palette) -> El {
-    let (label, bg, ink) = if s.busy {
-        ("WORKING", p.accent.alpha(0.16), p.accent)
-    } else {
-        ("IDLE", p.panel2, p.muted)
-    };
-    row()
-        .key("status-pill")
-        .role("status")
-        .label(format!("Status: {label}"))
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(14.0)
-        .fill(bg)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(ink).a11y_hidden())
-        .child(text(label).font(MONO).color(ink))
-}
-
-fn chip(label: &str, fg: Color, bg: Color) -> El {
-    row()
-        .h(24.0)
-        .px(9.0)
-        .gap(6.0)
-        .center_y()
-        .radius(12.0)
-        .fill(bg)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(fg).a11y_hidden())
-        .child(text(label.to_string()).font(MONO).color(fg))
+    col().key("root").w_full().h_full().fill(p.bg).child(
+        row()
+            .key("body")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(sidebar(s, &p))
+            .child(
+                el().key("sidebar-rule")
+                    .w(1.0)
+                    .h_full()
+                    .fill(p.line_soft)
+                    .a11y_hidden(),
+            )
+            .child(main_panel(s, &p, &lv)),
+    )
 }
 
 // ------------------------------------------------------------------ sidebar
 
-fn sidebar(s: &App, p: &Palette, _lv: &LocalView) -> El {
+fn sidebar(s: &App, p: &Palette) -> El {
     let mut list = col()
         .key("reader-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(6.0)
+        .gap(3.0)
         .scroll(ScrollSpec::default())
         .role("tablist")
         .label("Fingerprint readers");
@@ -359,17 +243,14 @@ fn sidebar(s: &App, p: &Palette, _lv: &LocalView) -> El {
             col()
                 .key("readers-empty")
                 .w_full()
-                .gap(6.0)
-                .px(14.0)
-                .py(14.0)
-                .radius(12.0)
-                .fill(p.panel2)
-                .border(1.0, p.line)
-                .child(text("No readers connected").font(ITEM).color(p.text))
+                .gap(4.0)
+                .px(8.0)
+                .py(8.0)
+                .child(text("No readers found").font(ITEM).color(p.muted))
                 .child(
-                    text("Connect a fingerprint reader, then refresh the list.")
+                    text("Connect a reader, then refresh.")
                         .font(SMALL)
-                        .color(p.muted)
+                        .color(p.faint)
                         .wrap(),
                 ),
         );
@@ -379,69 +260,98 @@ fn sidebar(s: &App, p: &Palette, _lv: &LocalView) -> El {
         }
     }
 
-    let note_title = if s.demo {
-        "Demo mode"
+    let note = if s.demo {
+        "Demo data. No hardware is touched."
     } else {
-        "Stored locally"
+        "Labels stay on this PC."
     };
-    let note_body = if s.demo {
-        "Simulated fingerprint data. No hardware is touched."
-    } else {
-        "Name labels stay on this PC. Fingerprints remain on the reader."
-    };
+
+    let mut brand = row()
+        .key("brand")
+        .w_full()
+        .h(34.0)
+        .gap(9.0)
+        .center_y()
+        .child(glyph(24.0, p))
+        .child(text("Fingerprint").font(BRAND).color(p.text))
+        .child(spacer());
+    if s.demo {
+        brand = brand.child(
+            el().px(6.0)
+                .py(2.0)
+                .radius(5.0)
+                .fill(p.accent.alpha(0.12))
+                .a11y_hidden()
+                .child(text("DEMO").font(MONO).color(p.accent)),
+        );
+    }
 
     col()
         .key("sidebar")
-        .w(286.0)
+        .w(256.0)
         .h_full()
         .min_h(0.0)
-        .px(18.0)
-        .py(20.0)
+        .px(14.0)
+        .py(18.0)
         .gap(12.0)
-        .fill(p.panel)
-        .gradient(p.panel, p.panel.mix(p.bg, 0.30))
+        .fill(p.sidebar)
+        .child(brand)
         .child(
             row()
                 .key("readers-head")
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text("READERS").font(OVERLINE).color(p.muted))
+                .px(8.0)
+                .child(text("READERS").font(LABEL).color(p.faint))
                 .child(spacer())
                 .child(
-                    text(format!("{:02}", s.readers.len()))
+                    text(format!("{}", s.readers.len()))
                         .font(MONO)
                         .color(p.faint),
                 ),
         )
         .child(list)
+        .child(text(note).font(SMALL).color(p.faint).wrap())
         .child(
-            col()
-                .key("local-note")
-                .w_full()
-                .gap(4.0)
-                .px(12.0)
-                .py(10.0)
-                .radius(12.0)
-                .fill(p.panel2)
-                .border(1.0, p.line)
-                .child(text(note_title).font(ITEM).color(p.text))
-                .child(text(note_body).font(SMALL).color(p.muted).wrap()),
+            button(
+                "refresh-readers",
+                "Refresh readers",
+                ButtonKind::Secondary,
+                p,
+                s.busy,
+                |s| s.refresh(),
+            )
+            .w_full(),
         )
-        .child(button(
-            "refresh-readers",
-            "Refresh readers",
-            ButtonKind::Secondary,
-            p,
-            s.busy,
-            |s| s.refresh(),
-        ))
+}
+
+fn glyph(size: f32, p: &Palette) -> El {
+    if let Some(image) = art_image() {
+        el().size(size, size)
+            .pixels_fit(image.pixels(), SurfaceFit::Fit)
+            .pixels_tint(p.accent)
+            .a11y_hidden()
+    } else {
+        el().size(size, size)
+            .radius(size / 2.0)
+            .fill(p.accent.alpha(0.2))
+            .a11y_hidden()
+    }
+}
+
+fn reader_display(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once(" · #") {
+        Some((title, id)) => (title, Some(id)),
+        None => (name, None),
+    }
 }
 
 fn reader_item(i: usize, name: &String, s: &App, p: &Palette) -> El {
+    let (title, _) = reader_display(name);
     let on = i == s.selected;
-    let ink = if on { p.accent_ink } else { p.text };
-    let mut item = row()
+    let ink = if on { p.text } else { p.muted };
+    let item = row()
         .key(format!("reader-{i}"))
         .role("tab")
         .label(format!("Reader {name}"))
@@ -449,51 +359,40 @@ fn reader_item(i: usize, name: &String, s: &App, p: &Palette) -> El {
         .checked(on)
         .focusable(!s.busy)
         .w_full()
-        .h(50.0)
-        .px(12.0)
-        .gap(10.0)
+        .min_h(38.0)
+        .px(10.0)
+        .py(6.0)
+        .gap(8.0)
         .center_y()
-        .radius(12.0)
-        .fill(if on { p.accent } else { Color::TRANSPARENT })
+        .radius(8.0)
+        .fill(if on {
+            p.accent.alpha(0.12)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(if on {
-            p.accent.mix(Color::WHITE, 0.10)
+            p.accent.alpha(0.16)
         } else {
-            p.hover
+            p.panel_hover.alpha(0.7)
         })
-        .press_fill(if on {
-            p.accent.mix(Color::BLACK, 0.10)
-        } else {
-            p.line
-        })
+        .press_fill(if on { p.accent.alpha(0.2) } else { p.line })
         .child(
-            el().size(26.0, 26.0)
-                .radius(8.0)
-                .center()
-                .fill(if on {
-                    p.accent_ink.alpha(0.16)
-                } else {
-                    p.panel2
-                })
-                .a11y_hidden()
-                .child(text(format!("{:02}", i + 1)).font(MONO).color(if on {
-                    p.accent_ink
-                } else {
-                    p.muted
-                })),
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(if on { p.accent } else { p.faint.alpha(0.5) })
+                .a11y_hidden(),
         )
-        .child(text(name).font(ITEM).color(ink).grow(1.0).a11y_hidden());
-
-    if on {
-        item = item.child(
-            el().size(8.0, 8.0)
-                .radius(4.0)
-                .fill(p.accent_ink)
+        .child(
+            text(title)
+                .font(ITEM)
+                .color(ink)
+                .wrap()
+                .grow(1.0)
                 .a11y_hidden(),
         );
-    }
 
     if s.busy {
-        item.disabled(true).opacity(0.65)
+        item.disabled(true).opacity(0.6)
     } else {
         item.disabled(false).on_press(move |s: &mut App| {
             clear_transient();
@@ -502,73 +401,174 @@ fn reader_item(i: usize, name: &String, s: &App, p: &Palette) -> El {
     }
 }
 
-// ------------------------------------------------------------------ main
+// ------------------------------------------------------------------ main panel
 
 fn main_panel(s: &App, p: &Palette, lv: &LocalView) -> El {
-    let mut layout = col()
+    let mut main = col()
         .key("main")
         .grow(1.0)
         .h_full()
         .min_h(0.0)
-        .px(28.0)
-        .py(22.0)
-        .gap(16.0)
         .fill(p.bg)
-        .gradient(p.bg, p.bg.mix(p.accent, 0.045))
-        .child(hero(s, p))
-        .child(session_card(s, p))
+        .child(
+            el().key("bg-glow")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radial_gradient(
+                    [0.82, 0.30],
+                    [430.0, 360.0],
+                    [
+                        (0.0, p.accent.alpha(0.18)),
+                        (0.45, p.accent.alpha(0.06)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                )
+                .a11y_hidden(),
+        );
+
+    if let Some(image) = art_image() {
+        main = main.child(
+            el().key("bg-print")
+                .pin(None, Some(10.0), Some(6.0), None)
+                .size(430.0, 430.0)
+                .pixels_fit(image.pixels(), SurfaceFit::Fit)
+                .pixels_tint(p.art)
+                .a11y_hidden(),
+        );
+    }
+
+    let mut prints = col()
+        .key("fingerprints")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
         .child(section_head(s, p))
         .child(add_row(s, p, lv));
     if let Some(confirm) = pending_delete(s, p, lv) {
-        layout = layout.child(confirm);
+        prints = prints.child(confirm);
     }
-    layout.child(prints_list(s, p, lv))
+    prints = prints.child(prints_list(s, p, lv));
+
+    main.child(
+        col()
+            .key("main-content")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(32.0)
+            .py(22.0)
+            .gap(18.0)
+            .child(main_header(s, p))
+            .child(test_section(s, p))
+            .child(
+                el().key("main-rule")
+                    .w_full()
+                    .h(1.0)
+                    .fill(p.line_soft)
+                    .a11y_hidden(),
+            )
+            .child(prints),
+    )
 }
 
 fn selected_reader(s: &App) -> Option<&String> {
     s.readers.get(s.selected)
 }
 
-fn hero(s: &App, p: &Palette) -> El {
-    let reader = selected_reader(s);
-    let title = reader
-        .cloned()
-        .unwrap_or_else(|| "No reader selected".to_string());
-    let title_color = if reader.is_some() { p.text } else { p.muted };
-    let subtitle = if reader.is_some() {
-        format!("Reader {} of {}", s.selected + 1, s.readers.len())
-    } else if s.readers.is_empty() {
-        "Connect a reader, then use Refresh readers.".to_string()
-    } else {
-        "Choose a reader from the list on the left.".to_string()
+fn main_header(s: &App, p: &Palette) -> El {
+    let (title, subtitle) = match selected_reader(s) {
+        Some(reader) => {
+            let (name, id) = reader_display(reader);
+            let count = s.prints.len();
+            let noun = if count == 1 {
+                "1 fingerprint".to_string()
+            } else {
+                format!("{count} fingerprints")
+            };
+            let subtitle = match id {
+                Some(id) => format!("Reader #{id} · {noun}"),
+                None => noun,
+            };
+            (name.to_string(), subtitle)
+        }
+        None => (
+            "No reader selected".to_string(),
+            "Select a reader from the sidebar.".to_string(),
+        ),
     };
-    let can_test = reader.is_some() && !s.busy;
 
     row()
-        .key("hero")
+        .key("main-header")
         .w_full()
-        .gap(16.0)
+        .gap(12.0)
         .center_y()
         .child(
             col()
-                .key("hero-title")
+                .key("main-title")
+                .gap(3.0)
                 .grow(1.0)
-                .gap(4.0)
-                .child(text("SELECTED READER").font(OVERLINE).color(p.muted))
-                .child(text(title).font(DISPLAY).color(title_color).wrap())
-                .child(text(subtitle).font(BODY).color(p.muted).wrap()),
+                .child(text(title).font(TITLE).color(p.text))
+                .child(text(subtitle).font(SMALL).color(p.muted)),
         )
+}
+
+// ------------------------------------------------------------------ testing
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Idle,
+    Busy,
+    Success,
+    Error,
+}
+
+fn status_tone(s: &App) -> Tone {
+    if s.matched.is_some() {
+        return Tone::Success;
+    }
+    if s.busy || s.cancellable {
+        return Tone::Busy;
+    }
+    let status = s.status.as_str();
+    const SUCCESS: [&str; 4] = ["Identified:", "Added ", "Renamed ", "Deleted "];
+    if SUCCESS.iter().any(|prefix| status.starts_with(prefix))
+        || status.starts_with("Local label reset")
+    {
+        return Tone::Success;
+    }
+    if status.starts_with("Ready")
+        || status == "Identification cancelled."
+        || status == "Enrollment cancelled."
+    {
+        return Tone::Idle;
+    }
+    Tone::Error
+}
+
+fn test_section(s: &App, p: &Palette) -> El {
+    let (dot, ink) = match status_tone(s) {
+        Tone::Success => (p.accent, p.text),
+        Tone::Busy => (p.accent.mix(Color::WHITE, 0.15), p.text),
+        Tone::Error => (p.danger, p.danger.mix(Color::WHITE, 0.35)),
+        Tone::Idle => (p.faint, p.muted),
+    };
+
+    let mut block = col()
+        .key("test-section")
+        .w_full()
+        .gap(9.0)
         .child(
             row()
-                .key("test-actions")
+                .key("test-controls")
+                .w_full()
                 .gap(8.0)
                 .center_y()
                 .child(button(
                     "test-once",
-                    "Test once",
+                    "Test",
                     ButtonKind::Primary,
                     p,
-                    !can_test,
+                    s.busy,
                     |s| s.test(false),
                 ))
                 .child(button(
@@ -576,246 +576,51 @@ fn hero(s: &App, p: &Palette) -> El {
                     "Continuous",
                     ButtonKind::Secondary,
                     p,
-                    !can_test,
+                    s.busy,
                     |s| s.test(true),
                 ))
                 .child(button(
                     "cancel-test",
                     "Cancel",
-                    ButtonKind::DangerQuiet,
+                    ButtonKind::Quiet,
                     p,
                     !s.cancellable,
                     |s| s.cancel(),
                 )),
         )
-}
-
-fn matched_name(s: &App, slot: u8) -> Option<&str> {
-    s.prints
-        .iter()
-        .find(|(id, _)| *id == slot)
-        .map(|(_, name)| name.as_str())
-}
-
-fn session_card(s: &App, p: &Palette) -> El {
-    let matched = s.matched;
-    let result_title = if matched.is_some() {
-        "Fingerprint matched"
-    } else if s.busy {
-        "Listening for a finger"
-    } else {
-        "No active match"
-    };
-    let result_ink = if matched.is_some() {
-        p.signal
-    } else if s.busy {
-        p.accent
-    } else {
-        p.text
-    };
-    let detail = if let Some(slot) = matched {
-        let name = matched_name(s, slot).unwrap_or("Enrolled fingerprint");
-        format!("{name} · slot {slot:02}")
-    } else if s.status.trim().is_empty() {
-        "Ready.".to_string()
-    } else {
-        s.status.clone()
-    };
-    let side_chip = if matched.is_some() {
-        chip("MATCH", p.signal_ink, p.signal)
-    } else if s.busy {
-        chip("LIVE", p.accent_ink, p.accent)
-    } else {
-        chip("IDLE", p.muted, p.panel2)
-    };
-
-    let mut card = col()
-        .key("session-card")
-        .w_full()
-        .gap(14.0)
-        .px(20.0)
-        .py(18.0)
-        .radius(18.0)
-        .fill(p.panel)
-        .gradient(
-            p.panel,
-            p.panel
-                .mix(if matched.is_some() { p.signal } else { p.bg }, 0.10),
-        )
-        .border(
-            1.0,
-            if matched.is_some() {
-                p.signal.alpha(0.55)
-            } else {
-                p.line
-            },
-        )
         .child(
             row()
-                .key("session-main")
+                .key("test-status")
+                .role("status")
+                .label(format!("Test status: {}", s.status))
                 .w_full()
-                .gap(14.0)
+                .gap(8.0)
                 .center_y()
-                .child(result_orb(matched.is_some(), s.busy, p))
-                .child(
-                    col()
-                        .key("session-copy")
-                        .grow(1.0)
-                        .gap(4.0)
-                        .child(text("LIVE RESULT").font(OVERLINE).color(p.muted))
-                        .child(text(result_title).font(CARD_TITLE).color(result_ink))
-                        .child(text(detail).font(BODY).color(p.muted).wrap()),
-                )
-                .child(side_chip),
+                .child(el().size(6.0, 6.0).radius(3.0).fill(dot).a11y_hidden())
+                .child(text(&s.status).font(BODY).color(ink).wrap().grow(1.0)),
         );
 
-    if s.busy || !s.progress.trim().is_empty() {
-        let message = if s.progress.trim().is_empty() {
-            "Working…".to_string()
-        } else {
-            s.progress.clone()
-        };
-        let ratio = if s.busy {
-            progress_ratio(&message).unwrap_or(0.34)
-        } else {
-            progress_ratio(&message).unwrap_or(1.0)
-        };
-        card = card.child(
-            col()
-                .key("progress")
-                .w_full()
-                .gap(7.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(text("PROGRESS").font(OVERLINE).color(p.muted))
-                        .child(spacer())
-                        .child(text(message.clone()).font(MONO).color(p.accent)),
-                )
-                .child(progress_bar(ratio, &message, p)),
-        );
+    if s.busy && !s.progress.is_empty() && s.progress != s.status {
+        block = block.child(text(&s.progress).font(SMALL).color(p.muted).wrap().px(14.0));
     }
 
-    card
+    block
 }
 
-fn result_orb(matched: bool, busy: bool, p: &Palette) -> El {
-    let ring = if matched {
-        p.signal
-    } else if busy {
-        p.accent
-    } else {
-        p.line
-    };
-    let dot = if matched {
-        p.signal
-    } else if busy {
-        p.accent
-    } else {
-        p.faint
-    };
-    el().size(46.0, 46.0)
-        .radius(23.0)
-        .center()
-        .fill(p.panel2)
-        .border(2.0, ring)
-        .a11y_hidden()
-        .child(
-            el().size(
-                if matched { 18.0 } else { 14.0 },
-                if matched { 18.0 } else { 14.0 },
-            )
-            .radius(9.0)
-            .fill(dot),
-        )
-}
-
-fn progress_ratio(message: &str) -> Option<f32> {
-    if let Some(v) = percent_ratio(message) {
-        return Some(v);
-    }
-    for token in message.split_whitespace() {
-        let token = token.trim_matches(|c: char| !c.is_ascii_digit() && c != '/' && c != '.');
-        let Some((left, right)) = token.split_once('/') else {
-            continue;
-        };
-        let (Ok(a), Ok(b)) = (left.parse::<f32>(), right.parse::<f32>()) else {
-            continue;
-        };
-        if b > 0.0 {
-            return Some((a / b).clamp(0.0, 1.0));
-        }
-    }
-    None
-}
-
-fn percent_ratio(text: &str) -> Option<f32> {
-    let mut num = String::new();
-    let mut saw_percent = false;
-    for ch in text.chars() {
-        if ch.is_ascii_digit() || (ch == '.' && !num.contains('.')) {
-            num.push(ch);
-        } else if !num.is_empty() {
-            if ch == '%' {
-                saw_percent = true;
-            }
-            break;
-        }
-    }
-    if !saw_percent {
-        return None;
-    }
-    let v: f32 = num.parse().ok()?;
-    Some((v / 100.0).clamp(0.0, 1.0))
-}
-
-fn progress_bar(ratio: f32, label: &str, p: &Palette) -> El {
-    let r = ratio.clamp(0.02, 1.0);
-    row()
-        .key("progress-track")
-        .w_full()
-        .h(6.0)
-        .radius(3.0)
-        .clip_rounded(3.0)
-        .fill(p.panel2)
-        .role("progressbar")
-        .label("Operation progress")
-        .a11y_value(label.to_string())
-        .child(
-            el().h_full()
-                .grow(r)
-                .fill(p.accent)
-                .radius(3.0)
-                .a11y_hidden(),
-        )
-        .child(el().h_full().grow((1.0 - r).max(0.0)).a11y_hidden())
-}
+// ------------------------------------------------------------------ fingerprints
 
 fn section_head(s: &App, p: &Palette) -> El {
-    let title = if selected_reader(s).is_some() {
-        "Fingerprints on this reader"
-    } else {
-        "Fingerprints"
-    };
     row()
         .key("prints-head")
         .w_full()
-        .gap(10.0)
+        .gap(8.0)
         .center_y()
+        .child(text("Fingerprints").font(SECTION).color(p.text))
         .child(
-            col()
-                .gap(2.0)
-                .grow(1.0)
-                .child(text("ENROLLED FINGERPRINTS").font(OVERLINE).color(p.muted))
-                .child(
-                    text(title)
-                        .font(TextStyle::new(16.0, 700.0).lh(20.0))
-                        .color(p.text),
-                ),
+            text(format!("{}", s.prints.len()))
+                .font(MONO)
+                .color(p.faint),
         )
-        .child(chip(&format!("{:02}", s.prints.len()), p.muted, p.panel2))
 }
 
 fn add_row(s: &App, p: &Palette, lv: &LocalView) -> El {
@@ -848,7 +653,7 @@ fn add_row(s: &App, p: &Palette, lv: &LocalView) -> El {
         )
         .child(button(
             "add-fingerprint",
-            "Add fingerprint",
+            "Add",
             ButtonKind::Primary,
             p,
             !can_add,
@@ -861,22 +666,13 @@ fn pending_delete(s: &App, p: &Palette, lv: &LocalView) -> Option<El> {
     let card = row()
         .key("delete-confirm")
         .w_full()
-        .gap(12.0)
+        .gap(10.0)
         .center_y()
-        .px(14.0)
-        .py(12.0)
-        .radius(14.0)
-        .fill(p.danger.alpha(0.10))
-        .border(1.0, p.danger.alpha(0.45))
-        .child(
-            el()
-                .size(28.0, 28.0)
-                .radius(14.0)
-                .center()
-                .fill(p.danger.alpha(0.18))
-                .a11y_hidden()
-                .child(text("!").font(ITEM).color(p.danger)),
-        )
+        .px(12.0)
+        .py(10.0)
+        .radius(10.0)
+        .fill(p.panel.mix(p.danger, 0.06))
+        .border(1.0, p.danger.alpha(0.30))
         .child(
             col()
                 .grow(1.0)
@@ -887,18 +683,25 @@ fn pending_delete(s: &App, p: &Palette, lv: &LocalView) -> Option<El> {
                         .color(p.text),
                 )
                 .child(
-                    text("This permanently removes the fingerprint from the reader. It cannot be undone.")
+                    text("This permanently removes the fingerprint from Windows and cannot be undone.")
                         .font(SMALL)
                         .color(p.muted)
                         .wrap(),
                 ),
         )
-        .child(button("delete-keep", "Keep", ButtonKind::Secondary, p, false, |_| {
-            clear_delete();
-        }))
-        .child(button(
+        .child(small_button(
+            "delete-keep",
+            "Keep",
+            ButtonKind::Secondary,
+            p,
+            false,
+            |_| {
+                clear_delete();
+            },
+        ))
+        .child(small_button(
             "delete-confirm-button",
-            "Delete fingerprint",
+            "Delete",
             ButtonKind::Danger,
             p,
             s.busy,
@@ -916,21 +719,21 @@ fn prints_list(s: &App, p: &Palette, lv: &LocalView) -> El {
     if selected_reader(s).is_none() {
         return empty_prints(
             "Select a reader",
-            "Its enrolled fingerprints will appear here.",
+            "Its saved fingerprints will appear here.",
             p,
         )
         .key("prints-no-reader");
     }
     if s.prints.is_empty() {
         return empty_prints(
-            "No fingerprints enrolled",
-            "Type a name above and choose Add fingerprint to enroll one.",
+            "No fingerprints saved",
+            "Type a name above and choose Add to enroll one.",
             p,
         )
         .key("prints-empty");
     }
 
-    let mut list = col().key("prints-list-inner").w_full().gap(8.0);
+    let mut list = col().key("prints-list-inner").w_full().gap(6.0);
     for (slot, name) in &s.prints {
         list = list.child(print_row(*slot, name, s, p, lv));
     }
@@ -939,7 +742,7 @@ fn prints_list(s: &App, p: &Palette, lv: &LocalView) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .clip_rounded(10.0)
+        .clip_rounded(8.0)
         .scroll(ScrollSpec::default())
         .child(list)
 }
@@ -950,15 +753,15 @@ fn empty_prints(title: &str, body: &str, p: &Palette) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(6.0)
+        .gap(5.0)
         .center()
         .px(20.0)
         .py(22.0)
-        .radius(16.0)
-        .fill(p.panel.alpha(0.55))
-        .border(1.0, p.line)
-        .child(text(title).font(ITEM).color(p.text))
-        .child(text(body).font(SMALL).color(p.muted).wrap())
+        .radius(12.0)
+        .fill(p.panel.alpha(0.35))
+        .border(1.0, p.line_soft)
+        .child(text(title).font(ITEM).color(p.muted))
+        .child(text(body).font(SMALL).color(p.faint).wrap())
 }
 
 fn print_row(slot: u8, name: &String, s: &App, p: &Palette, lv: &LocalView) -> El {
@@ -967,83 +770,81 @@ fn print_row(slot: u8, name: &String, s: &App, p: &Palette, lv: &LocalView) -> E
     }
 
     let matched = s.matched == Some(slot);
-    let row_fill = if matched {
-        p.signal.alpha(0.12)
-    } else {
-        p.panel
-    };
-    let row_line = if matched {
-        p.signal.alpha(0.65)
-    } else {
-        p.line
-    };
     let rename_name = name.clone();
     let delete_name = name.clone();
 
     let mut card = row()
         .key(format!("print-{slot}"))
         .w_full()
-        .h(58.0)
-        .px(12.0)
+        .h(52.0)
+        .px(10.0)
         .gap(10.0)
         .center_y()
-        .radius(14.0)
-        .fill(row_fill)
-        .border(1.0, row_line)
-        .hover_fill(if matched {
-            p.signal.alpha(0.16)
+        .radius(10.0)
+        .fill(if matched {
+            p.panel.mix(p.accent, 0.07)
         } else {
-            p.panel2
+            p.panel
+        })
+        .border(
+            1.0,
+            if matched {
+                p.accent.alpha(0.35)
+            } else {
+                p.line_soft
+            },
+        )
+        .hover_fill(if matched {
+            p.panel.mix(p.accent, 0.11)
+        } else {
+            p.panel_hover
         })
         .child(slot_badge(slot, matched, p))
         .child(
             col()
                 .key("print-copy")
                 .grow(1.0)
-                .gap(2.0)
+                .gap(1.0)
                 .child(text(name).font(ITEM).color(p.text).grow(1.0))
                 .child(
                     text(format!("Slot {slot:02}"))
                         .font(MONO)
-                        .color(if matched { p.signal } else { p.muted }),
+                        .color(if matched { p.accent } else { p.faint }),
                 ),
         );
 
     if matched {
-        card = card.child(chip("MATCH", p.signal_ink, p.signal));
+        card = card.child(el().size(6.0, 6.0).radius(3.0).fill(p.accent).a11y_hidden());
     }
 
-    card = card
-        .child(small_button(
-            &format!("rename-{slot}"),
-            "Rename",
-            ButtonKind::Quiet,
-            p,
-            s.busy,
-            move |_| open_rename(slot, rename_name.clone()),
-        ))
-        .child(small_button(
-            &format!("delete-{slot}"),
-            "Delete",
-            ButtonKind::DangerQuiet,
-            p,
-            s.busy,
-            move |_| request_delete(slot, delete_name.clone()),
-        ));
-
-    card
+    card.child(small_button(
+        &format!("rename-{slot}"),
+        "Rename",
+        ButtonKind::Quiet,
+        p,
+        s.busy,
+        move |_| open_rename(slot, rename_name.clone()),
+    ))
+    .child(small_button(
+        &format!("delete-{slot}"),
+        "Delete",
+        ButtonKind::DangerQuiet,
+        p,
+        s.busy,
+        move |_| request_delete(slot, delete_name.clone()),
+    ))
 }
 
 fn rename_card(slot: u8, s: &App, p: &Palette, lv: &LocalView) -> El {
     col()
         .key(format!("print-{slot}"))
         .w_full()
-        .gap(10.0)
-        .px(14.0)
-        .py(12.0)
-        .radius(14.0)
+        .gap(8.0)
+        .px(12.0)
+        .py(10.0)
+        .radius(10.0)
         .fill(p.panel)
-        .border(1.0, p.accent.alpha(0.65))
+        .border(1.0, p.accent.alpha(0.42))
         .child(
             row()
                 .key("rename-main")
@@ -1074,7 +875,7 @@ fn rename_card(slot: u8, s: &App, p: &Palette, lv: &LocalView) -> El {
                 .child(
                     text("Enter saves · Esc cancels")
                         .font(SMALL)
-                        .color(p.muted)
+                        .color(p.faint)
                         .grow(1.0),
                 )
                 .child(small_button(
@@ -1097,15 +898,22 @@ fn rename_card(slot: u8, s: &App, p: &Palette, lv: &LocalView) -> El {
 }
 
 fn slot_badge(slot: u8, active: bool, p: &Palette) -> El {
-    el().size(38.0, 34.0)
-        .radius(10.0)
+    el().size(34.0, 28.0)
+        .radius(7.0)
         .center()
         .fill(if active {
             p.accent.alpha(0.16)
         } else {
-            p.panel2
+            p.sidebar
         })
-        .border(1.0, if active { p.accent.alpha(0.55) } else { p.line })
+        .border(
+            1.0,
+            if active {
+                p.accent.alpha(0.4)
+            } else {
+                p.line_soft
+            },
+        )
         .a11y_hidden()
         .child(
             text(format!("{slot:02}"))
@@ -1147,22 +955,23 @@ fn input_field(
         .a11y_value(value.to_string())
         .focusable(!disabled)
         .disabled(disabled)
-        .h(42.0)
-        .px(12.0)
-        .gap(8.0)
+        .h(38.0)
+        .px(11.0)
         .center_y()
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(if disabled { p.panel2 } else { p.input })
-        .border(1.0, if disabled { p.line.alpha(0.6) } else { p.line })
-        .hover_border(if disabled { p.line } else { p.muted })
+        .radius(8.0)
+        .clip_rounded(8.0)
+        .fill(if disabled {
+            p.panel.alpha(0.4)
+        } else {
+            p.input
+        })
+        .border(1.0, if disabled { p.line_soft } else { p.line })
+        .hover_border(if disabled {
+            p.line_soft
+        } else {
+            p.muted.alpha(0.6)
+        })
         .on_key(move |s: &mut App, ev: &KeyEvent, _tx: &mut Tx| handler(s, ev))
-        .child(
-            el().size(3.0, 18.0)
-                .radius(1.5)
-                .fill(if disabled { p.line } else { p.accent })
-                .a11y_hidden(),
-        )
         .child(el().grow(1.0).a11y_hidden().child(content))
 }
 
@@ -1291,7 +1100,7 @@ fn button(
     disabled: bool,
     on_press: impl Fn(&mut App) + 'static,
 ) -> El {
-    button_with(key, label, kind, p, disabled, 38.0, 14.0, BTN, on_press)
+    button_with(key, label, kind, p, disabled, 34.0, 13.0, BTN, on_press)
 }
 
 fn small_button(
@@ -1303,7 +1112,7 @@ fn small_button(
     on_press: impl Fn(&mut App) + 'static,
 ) -> El {
     button_with(
-        key, label, kind, p, disabled, 30.0, 10.0, BTN_SMALL, on_press,
+        key, label, kind, p, disabled, 28.0, 9.0, BTN_SMALL, on_press,
     )
 }
 
@@ -1322,23 +1131,35 @@ fn button_with(
     let (fill, hover, press, ink, border): (Color, Color, Color, Color, Option<Color>) = if disabled
     {
         match kind {
-            ButtonKind::Danger | ButtonKind::DangerQuiet => (
+            ButtonKind::Primary => (p.panel, p.panel, p.panel, p.faint, Some(p.line_soft)),
+            ButtonKind::Secondary => (
                 Color::TRANSPARENT,
                 Color::TRANSPARENT,
                 Color::TRANSPARENT,
                 p.faint,
-                Some(p.line),
+                Some(p.line_soft),
             ),
-            ButtonKind::Primary | ButtonKind::Secondary | ButtonKind::Quiet => match kind {
-                ButtonKind::Primary => (p.panel2, p.panel2, p.panel2, p.faint, Some(p.line)),
-                _ => (
-                    Color::TRANSPARENT,
-                    Color::TRANSPARENT,
-                    Color::TRANSPARENT,
-                    p.faint,
-                    None,
-                ),
-            },
+            ButtonKind::Quiet => (
+                Color::TRANSPARENT,
+                Color::TRANSPARENT,
+                Color::TRANSPARENT,
+                p.faint,
+                None,
+            ),
+            ButtonKind::Danger => (
+                Color::TRANSPARENT,
+                Color::TRANSPARENT,
+                Color::TRANSPARENT,
+                p.faint,
+                Some(p.line_soft),
+            ),
+            ButtonKind::DangerQuiet => (
+                Color::TRANSPARENT,
+                Color::TRANSPARENT,
+                Color::TRANSPARENT,
+                p.faint,
+                None,
+            ),
         }
     } else {
         match kind {
@@ -1349,21 +1170,33 @@ fn button_with(
                 p.accent_ink,
                 None,
             ),
-            ButtonKind::Secondary => (p.panel2, p.hover, p.line, p.text, Some(p.line)),
-            ButtonKind::Quiet => (Color::TRANSPARENT, p.hover, p.line, p.muted, None),
+            ButtonKind::Secondary => (
+                p.panel.alpha(0.6),
+                p.panel_hover,
+                p.line,
+                p.text,
+                Some(p.line),
+            ),
+            ButtonKind::Quiet => (
+                Color::TRANSPARENT,
+                p.panel_hover.alpha(0.8),
+                p.line,
+                p.muted,
+                None,
+            ),
             ButtonKind::Danger => (
                 p.danger,
-                p.danger.mix(Color::WHITE, 0.12),
+                p.danger.mix(Color::WHITE, 0.10),
                 p.danger.mix(Color::BLACK, 0.12),
                 p.danger_ink,
                 None,
             ),
             ButtonKind::DangerQuiet => (
                 Color::TRANSPARENT,
-                p.danger.alpha(0.12),
-                p.danger.alpha(0.20),
-                p.danger,
-                Some(p.danger.alpha(0.45)),
+                p.danger.alpha(0.10),
+                p.danger.alpha(0.18),
+                p.muted,
+                None,
             ),
         }
     };
@@ -1378,7 +1211,7 @@ fn button_with(
         .px(pad_x)
         .gap(6.0)
         .center_y()
-        .radius(if height >= 36.0 { 10.0 } else { 8.0 })
+        .radius(8.0)
         .fill(fill)
         .hover_fill(hover)
         .press_fill(press)
