@@ -49,14 +49,21 @@ pub enum Enrollment {
     Existing,
 }
 
+pub enum Progress {
+    Message(String),
+    Capture { accepted: usize },
+    Rejected(u32),
+    Saving,
+}
+
 #[derive(Clone)]
 pub struct Control {
     cancel: Arc<AtomicBool>,
-    progress: Arc<dyn Fn(String) + Send + Sync>,
+    progress: Arc<dyn Fn(Progress) + Send + Sync>,
 }
 
 impl Control {
-    pub fn new(progress: impl Fn(String) + Send + Sync + 'static) -> Self {
+    pub fn new(progress: impl Fn(Progress) + Send + Sync + 'static) -> Self {
         Self {
             cancel: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(progress),
@@ -74,8 +81,8 @@ impl Control {
         }
         Ok(())
     }
-    pub fn report(&self, message: impl Into<String>) {
-        (self.progress)(message.into());
+    pub fn report(&self, progress: Progress) {
+        (self.progress)(progress);
     }
 }
 
@@ -87,7 +94,8 @@ pub trait Backend: Send + Sync {
     fn delete(&self, unit: &Unit, slot: u8) -> Result<()>;
 }
 
-pub const ENROLLABLE: [u8; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+// WINBIO_FINGER_UNSPECIFIED_POS_01 through _10: Add does not ask which finger is scanned.
+pub const ENROLLABLE: std::ops::RangeInclusive<u8> = 245..=254;
 
 pub fn reject_hint(code: u32) -> &'static str {
     match code {
@@ -115,7 +123,7 @@ pub fn validate_delete(slot: u8) -> Result<()> {
 
 pub fn validate_enroll(slot: u8) -> Result<()> {
     if !ENROLLABLE.contains(&slot) {
-        bail!("Enrollment requires a finger slot from 1 to 10");
+        bail!("Enrollment requires a finger slot from 245 to 254");
     }
     Ok(())
 }
@@ -130,9 +138,11 @@ mod tests {
         assert!(validate_delete(2).is_ok());
     }
     #[test]
-    fn enrollment_is_specific() {
-        assert!(validate_enroll(1).is_ok());
-        assert!(validate_enroll(10).is_ok());
-        assert!(validate_enroll(13).is_err());
+    fn enrollment_uses_unspecified_finger_positions() {
+        assert!(validate_enroll(1).is_err());
+        assert!(validate_enroll(244).is_err());
+        assert!(validate_enroll(245).is_ok());
+        assert!(validate_enroll(254).is_ok());
+        assert!(validate_enroll(255).is_err());
     }
 }

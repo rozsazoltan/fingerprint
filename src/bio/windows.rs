@@ -409,7 +409,9 @@ impl Backend for WindowsBio {
         let mut unit = 0;
         let mut slot = 0;
         let mut reject = 0;
-        control.report("Touch the fingerprint reader. Press Esc to cancel.");
+        control.report(Progress::Message(
+            "Touch the fingerprint reader. Press Esc to cancel.".into(),
+        ));
         let hr = session.interruptible(control, || unsafe {
             WinBioIdentify(session.0, &mut unit, &mut found, &mut slot, &mut reject)
         })?;
@@ -446,9 +448,7 @@ impl Backend for WindowsBio {
         };
         let mut accepted = 0;
         loop {
-            control.report(format!(
-                "Touch sensor, then lift finger. Accepted samples: {accepted}. Esc cancels."
-            ));
+            control.report(Progress::Capture { accepted });
             let mut reject = 0;
             let hr = session.interruptible(control, || unsafe {
                 WinBioEnrollCapture(session.0, &mut reject)
@@ -458,10 +458,7 @@ impl Backend for WindowsBio {
                     accepted += 1;
                 }
                 BAD_CAPTURE => {
-                    control.report(format!(
-                        "Bad capture ({reject}): {}. Retry.",
-                        reject_hint(reject)
-                    ));
+                    control.report(Progress::Rejected(reject));
                     // Leave the hint visible briefly, without preventing cancellation.
                     for _ in 0..8 {
                         control.check()?;
@@ -476,7 +473,7 @@ impl Backend for WindowsBio {
             }
         }
         control.check()?;
-        control.report("Saving enrollment in Windows. Commit cannot be interrupted.");
+        control.report(Progress::Saving);
         let mut saved: Identity = unsafe { zeroed() };
         let mut is_new = 0u8;
         status(

@@ -48,7 +48,9 @@ impl Backend for Demo {
             .clone())
     }
     fn identify(&self, control: &Control) -> Result<Identification> {
-        control.report("DEMO: Simulating fingerprint capture...");
+        control.report(Progress::Message(
+            "DEMO: Simulating fingerprint capture...".into(),
+        ));
         Self::wait(control)?;
         let slots = self.slots(&Self::unit())?;
         Ok(slots
@@ -62,11 +64,18 @@ impl Backend for Demo {
         Self::check_unit(unit)?;
         validate_enroll(slot)?;
         ensure!(!self.slots(unit)?.contains(&slot), "Slot already enrolled");
-        for n in 1..=4 {
-            control.report(format!("DEMO: Sample {n}/4"));
+        for accepted in 0..4 {
+            control.report(Progress::Capture { accepted });
             Self::wait(control)?;
+            if accepted == 1 {
+                control.report(Progress::Rejected(7));
+                Self::wait(control)?;
+                control.report(Progress::Capture { accepted });
+                Self::wait(control)?;
+            }
         }
         control.check()?;
+        control.report(Progress::Saving);
         let mut slots = self
             .slots
             .lock()
@@ -108,7 +117,7 @@ mod tests {
         let backend = Demo::new();
         let control = Control::new(|_| {});
         control.cancel();
-        assert!(backend.enroll(&Demo::unit(), 1, &control).is_err());
+        assert!(backend.enroll(&Demo::unit(), 245, &control).is_err());
         assert_eq!(backend.slots(&Demo::unit()).unwrap(), vec![2, 6, 8]);
     }
 }

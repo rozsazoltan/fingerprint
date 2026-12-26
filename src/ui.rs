@@ -7,11 +7,17 @@ use rune::{
     col, el, row, spacer, text, AppSpec, Color, Cx, El, Image, ImageCache, Key, KeyEvent,
     ScrollSpec, SurfaceFit, TextStyle, Tx, WakeKey,
 };
-use std::{cell::RefCell, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 // ------------------------------------------------------------------ type
 
 const TITLE: TextStyle = TextStyle::new(23.0, 600.0).lh(28.0).tracking(-0.4);
+const ENROLL_PERCENT: TextStyle = TextStyle::new(38.0, 400.0).lh(46.0).tracking(-0.8);
+const ENROLL_HINT: TextStyle = TextStyle::new(18.0, 400.0).lh(24.0);
 const BRAND: TextStyle = TextStyle::new(15.0, 600.0).lh(20.0).tracking(-0.1);
 const SECTION: TextStyle = TextStyle::new(14.0, 600.0).lh(18.0);
 const ITEM: TextStyle = TextStyle::new(13.5, 500.0).lh(18.0);
@@ -58,7 +64,7 @@ fn palette() -> Palette {
         accent_ink: Color::srgb(0xFFFFFF),
         danger: Color::srgb(0xE5484D),
         danger_ink: Color::srgb(0xFFFFFF),
-        art: Color::srgb(0x4B9BFF).alpha(0.13),
+        art: Color::srgb(0x414141).alpha(0.07),
     }
 }
 
@@ -96,7 +102,14 @@ impl Local {
 
 thread_local! {
     static LOCAL: RefCell<Local> = const { RefCell::new(Local::new()) };
-    static ART: RefCell<Option<(ImageCache, Image)>> = const { RefCell::new(None) };
+    static ART: RefCell<Option<Artwork>> = const { RefCell::new(None) };
+}
+
+struct Artwork {
+    _cache: ImageCache,
+    image: Image,
+    ridges: [Image; 10],
+    _ridge_svgs: [String; 10],
 }
 
 fn art_image() -> Option<Image> {
@@ -105,10 +118,46 @@ fn art_image() -> Option<Image> {
         if slot.is_none() {
             let cache = ImageCache::new(Arc::new(|| {}));
             let image = cache.load(&include_bytes!("../assets/fingerprint.svg")[..]);
+            let mut paths = [""; 10];
+            for (index, path) in include_str!("../assets/fingerprint.svg")
+                .lines()
+                .filter_map(|line| {
+                    line.trim()
+                        .strip_prefix("<path d=\"")
+                        .and_then(|path| path.strip_suffix("\"/>"))
+                })
+                .take(paths.len())
+                .enumerate()
+            {
+                paths[index] = path;
+            }
+            let ridge_svgs = std::array::from_fn(|index| {
+                format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"512\" height=\"512\" viewBox=\"217 189 190 190\"><path d=\"{}\" fill=\"none\" stroke=\"#fff\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
+                    paths[index]
+                )
+            });
+            let ridges = std::array::from_fn(|index| cache.load(ridge_svgs[index].as_bytes()));
             let _ = image.wait();
-            *slot = Some((cache, image));
+            for ridge in &ridges {
+                let _ = ridge.wait();
+            }
+            *slot = Some(Artwork {
+                _cache: cache,
+                image,
+                ridges,
+                _ridge_svgs: ridge_svgs,
+            });
         }
-        slot.as_ref().map(|(_, image)| image.clone())
+        slot.as_ref().map(|art| art.image.clone())
+    })
+}
+
+fn ridge_image(index: usize) -> Option<Image> {
+    ART.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|art| art.ridges.get(index).cloned())
     })
 }
 
@@ -199,13 +248,23 @@ pub fn run() {
 
 fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     let changed = s.poll();
-    let wait = if s.busy || s.cancellable { 70 } else { 250 };
+    let enrolling = s.enrollment().is_some();
+    let wait = if enrolling {
+        33
+    } else if s.busy || s.cancellable {
+        70
+    } else {
+        250
+    };
     tx.wake_after_key(WakeKey::new(1), Duration::from_millis(wait));
-    changed
+    changed || enrolling
 }
 
 fn view(s: &App, _cx: &mut Cx<App>) -> El {
     let p = palette();
+    if let Some(enrollment) = s.enrollment() {
+        return enrollment_view(s, enrollment, &p);
+    }
     let lv = sync_local(s);
     col().key("root").w_full().h_full().fill(p.bg).child(
         row()
@@ -223,6 +282,134 @@ fn view(s: &App, _cx: &mut Cx<App>) -> El {
             )
             .child(main_panel(s, &p, &lv)),
     )
+}
+
+fn enrollment_view(s: &App, enrollment: &crate::app::EnrollmentView, p: &Palette) -> El {
+    let phase = Instant::now()
+        .duration_since(enrollment.changed)
+        .as_secs_f32();
+    let rejected = enrollment.rejected && phase < 0.65;
+    let percent = enrollment.percent().min(100);
+    let display_percent = percent.max(enrollment.previous_percent.min(100));
+    let target_percent = display_percent;
+    let from_percent = enrollment.previous_percent.min(target_percent);
+    let progress_mix = (phase / 0.3).clamp(0.0, 1.0);
+    let animated_percent =
+        from_percent as f32 + (target_percent - from_percent) as f32 * progress_mix;
+    let ridge_progress = animated_percent * 0.1;
+    let filled_ridges = ridge_progress.floor() as usize;
+    let partial_ridge = ridge_progress.fract();
+    let green = Color::srgb(0x00B56A);
+    let save_alpha = progress_mix;
+    let waiting_alpha = 0.94 + (phase * 3.2).sin().abs() * 0.06;
+    let message = if enrollment.saved {
+        "✓ Saved"
+    } else if !s.progress.is_empty() {
+        s.progress.as_str()
+    } else {
+        s.status.as_str()
+    };
+
+    let mut hero = if let Some(image) = art_image() {
+        el().key("enrollment-icon")
+            .size(204.0, 204.0)
+            .pixels_fit(image.pixels(), SurfaceFit::Fit)
+            .pixels_tint(Color::srgb(0x414141).alpha(if enrollment.saved {
+                1.0
+            } else {
+                waiting_alpha
+            }))
+            .a11y_hidden()
+    } else {
+        el().key("enrollment-icon").size(204.0, 204.0).a11y_hidden()
+    };
+    for index in 0..10 {
+        let alpha = if index < filled_ridges {
+            1.0
+        } else if index == filled_ridges {
+            partial_ridge
+        } else {
+            0.0
+        };
+        if alpha <= 0.0 {
+            continue;
+        }
+        if let Some(image) = ridge_image(index) {
+            hero = hero.child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit)
+                    .pixels_tint(green.alpha(alpha))
+                    .a11y_hidden()
+                    .key(format!("enrollment-ridge-{index}")),
+            );
+        }
+    }
+    let percent_label = if enrollment.saved {
+        "100%".to_string()
+    } else if display_percent > 0 {
+        format!("≈{display_percent}%")
+    } else {
+        "0%".to_string()
+    };
+    let status_label = format!("Estimated {display_percent} percent. {message}");
+
+    let mut content = col()
+        .key("enrollment-content")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(16.0)
+        .center()
+        .child(hero)
+        .child(
+            text(percent_label)
+                .font(ENROLL_PERCENT)
+                .color(if enrollment.saved {
+                    green
+                } else if rejected {
+                    p.danger
+                } else {
+                    Color::WHITE
+                }),
+        )
+        .child(
+            row()
+                .key("enrollment-status")
+                .role("status")
+                .label(status_label)
+                .w_full()
+                .center()
+                .child(
+                    text(message)
+                        .font(ENROLL_HINT)
+                        .color(if enrollment.saved {
+                            green.alpha(save_alpha)
+                        } else if rejected {
+                            p.danger
+                        } else {
+                            Color::WHITE
+                        })
+                        .wrap(),
+                ),
+        );
+    if s.cancellable && !enrollment.saved {
+        content = content.child(small_button(
+            "cancel-test",
+            "Cancel",
+            ButtonKind::Quiet,
+            p,
+            false,
+            |s| s.cancel(),
+        ));
+    }
+
+    col()
+        .key("enrollment")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(Color::BLACK)
+        .child(content)
 }
 
 // ------------------------------------------------------------------ sidebar
@@ -272,7 +459,7 @@ fn sidebar(s: &App, p: &Palette) -> El {
         .h(34.0)
         .gap(9.0)
         .center_y()
-        .child(glyph(24.0, p))
+        .child(glyph(24.0))
         .child(text("Fingerprint").font(BRAND).color(p.text))
         .child(spacer());
     if s.demo {
@@ -326,16 +513,16 @@ fn sidebar(s: &App, p: &Palette) -> El {
         )
 }
 
-fn glyph(size: f32, p: &Palette) -> El {
+fn glyph(size: f32) -> El {
     if let Some(image) = art_image() {
         el().size(size, size)
             .pixels_fit(image.pixels(), SurfaceFit::Fit)
-            .pixels_tint(p.accent)
+            .pixels_tint(Color::srgb(0x777777))
             .a11y_hidden()
     } else {
         el().size(size, size)
             .radius(size / 2.0)
-            .fill(p.accent.alpha(0.2))
+            .fill(Color::srgb(0x777777).alpha(0.2))
             .a11y_hidden()
     }
 }

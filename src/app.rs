@@ -1,5 +1,5 @@
 use crate::{
-    bio::{Backend, Control, Enrollment, Identification, Unit, ENROLLABLE},
+    bio::{Backend, Control, Enrollment, Identification, Progress, Unit, ENROLLABLE},
     labels::Labels,
 };
 use std::{
@@ -8,7 +8,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone)]
@@ -24,7 +24,7 @@ enum EnrollStatus {
 }
 
 enum Message {
-    Progress(String),
+    Progress(Progress),
     Refresh(Result<Vec<Reader>, String>),
     Enroll {
         unit: Unit,
@@ -45,6 +45,31 @@ enum Message {
     },
 }
 
+pub struct EnrollmentView {
+    pub accepted: usize,
+    pub previous_percent: usize,
+    pub rejected: bool,
+    pub saving: bool,
+    pub saved: bool,
+    pub changed: Instant,
+}
+
+impl EnrollmentView {
+    pub fn percent(&self) -> usize {
+        if self.saved {
+            return 100;
+        }
+        // WinBio gives no target. Each accepted scan closes a quarter of the remaining gap.
+        let remaining = 100.0 * 0.75_f64.powf(self.accepted as f64);
+        (100 - remaining.round() as usize).min(99)
+    }
+}
+
+struct Job {
+    worker: Control,
+    enrollment: Option<EnrollmentView>,
+}
+
 pub struct App {
     pub readers: Vec<String>,
     pub selected: usize,
@@ -62,7 +87,7 @@ pub struct App {
     data: Vec<Reader>,
     tx: Sender<Message>,
     rx: Receiver<Message>,
-    control: Option<Control>,
+    control: Option<Job>,
 }
 
 impl App {
@@ -118,9 +143,20 @@ impl App {
         app
     }
 
+    pub fn enrollment(&self) -> Option<&EnrollmentView> {
+        self.control.as_ref()?.enrollment.as_ref()
+    }
+
     /// Drain completed backend events and progress messages. Returns true when repaint is needed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if self
+            .enrollment()
+            .is_some_and(|view| view.saved && view.changed.elapsed() >= Duration::from_millis(1200))
+        {
+            self.control = None;
+            changed = true;
+        }
         while let Ok(message) = self.rx.try_recv() {
             changed = true;
             self.handle(message);
@@ -202,7 +238,8 @@ impl App {
     pub fn cancel(&mut self) {
         if self.busy && self.cancellable {
             if let Some(control) = &self.control {
-                control.cancel();
+                control.worker.cancel();
+                self.progress.clear();
                 self.status = "Cancelling…".into();
             }
         }
@@ -236,11 +273,7 @@ impl App {
             self.status = "That name is already in use on this reader.".into();
             return;
         }
-        let Some(slot) = ENROLLABLE
-            .iter()
-            .copied()
-            .find(|slot| !existing.contains(slot))
-        else {
+        let Some(slot) = ENROLLABLE.into_iter().find(|slot| !existing.contains(slot)) else {
             self.status = "No free fingerprint slots on this reader.".into();
             return;
         };
@@ -257,6 +290,16 @@ impl App {
             return;
         }
         let control = self.begin_job(true).expect("new job control");
+        if let Some(job) = &mut self.control {
+            job.enrollment = Some(EnrollmentView {
+                accepted: 0,
+                previous_percent: 0,
+                rejected: false,
+                saving: false,
+                saved: false,
+                changed: Instant::now(),
+            });
+        }
         let backend = Arc::clone(&self.backend);
         let tx = self.tx.clone();
         let unit = reader.unit.clone();
@@ -345,7 +388,10 @@ impl App {
         let control = Control::new(move |message| {
             let _ = tx.send(Message::Progress(message));
         });
-        self.control = Some(control.clone());
+        self.control = Some(Job {
+            worker: control.clone(),
+            enrollment: None,
+        });
         self.busy = true;
         self.cancellable = cancellable;
         self.progress.clear();
@@ -361,10 +407,40 @@ impl App {
 
     fn handle(&mut self, message: Message) {
         match message {
-            Message::Progress(message) => {
-                if self.busy {
-                    self.progress = message;
+            Message::Progress(event) => {
+                let Some(job) = &mut self.control else { return };
+                if job.worker.cancelled() || !self.busy {
+                    return;
                 }
+                if let Some(view) = &mut job.enrollment {
+                    view.previous_percent = view.percent();
+                    view.changed = Instant::now();
+                    view.rejected = matches!(event, Progress::Rejected(_));
+                }
+                self.progress = match (event, &mut job.enrollment) {
+                    (Progress::Message(message), _) => message,
+                    (Progress::Capture { accepted }, Some(view)) => {
+                        view.accepted = accepted;
+                        if accepted == 0 {
+                            "Touch the reader, then lift your finger.".into()
+                        } else {
+                            "Lift your finger and touch the reader again.".into()
+                        }
+                    }
+                    (Progress::Rejected(code), Some(_)) => {
+                        format!(
+                            "Scan rejected: {} ({code}). Lift your finger and try again.",
+                            crate::bio::reject_hint(code)
+                        )
+                    }
+                    (Progress::Saving, Some(view)) => {
+                        view.accepted += 1;
+                        view.saving = true;
+                        self.cancellable = false;
+                        "Saving fingerprint in Windows…".into()
+                    }
+                    (_, None) => return,
+                };
             }
             Message::Refresh(result) => {
                 self.finish_job();
@@ -379,6 +455,7 @@ impl App {
                 status,
                 readers,
             } => {
+                let mut job = self.control.take();
                 self.finish_job();
                 let refresh_error = readers.and_then(|result| self.install(result).err());
                 let status = match status {
@@ -389,8 +466,17 @@ impl App {
                             self.selected = index;
                         }
                         self.rebuild_prints();
+                        if let Some(view) = job.as_mut().and_then(|job| job.enrollment.as_mut()) {
+                            view.previous_percent = view.percent();
+                            view.saving = false;
+                            view.saved = true;
+                            view.changed = Instant::now();
+                        }
                         match label_result {
-                            Ok(()) => format!("Added {name} (slot {saved})."),
+                            Ok(()) => {
+                                self.control = job;
+                                format!("Added {name} (slot {saved}).")
+                            }
                             Err(error) => format!(
                                 "Fingerprint saved to slot {saved}, but naming failed: {error}"
                             ),
@@ -714,13 +800,13 @@ mod tests {
         app.add("Work".into());
         assert!(app.busy && app.cancellable);
         assert!(wait_idle(&mut app), "enrollment should finish");
-        assert_eq!(app.status, "Added Work (slot 1).");
-        assert_eq!(app.prints.first(), Some(&(1, "Work".into())));
+        assert_eq!(app.status, "Added Work (slot 245).");
+        assert_eq!(app.prints.last(), Some(&(245, "Work".into())));
 
         app.test(false);
         assert!(wait_idle(&mut app), "identification should finish");
-        assert_eq!(app.matched, Some(1));
-        assert!(app.status.contains("Identified: Work"));
+        assert_eq!(app.matched, Some(2));
+        assert!(app.status.contains("Identified: Slot 2"));
         assert!(!app.cancellable);
 
         app.test(true);
