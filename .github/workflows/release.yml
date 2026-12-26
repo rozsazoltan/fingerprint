@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: calver-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.deleted != true && (github.event_name == 'push' || github.ref == 'refs/heads/master')
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare or validate CalVer
+        run: |
+          $version = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            ./scripts/calver.ps1 -Prepare
+          } else {
+            ./scripts/calver.ps1 -Tag $env:GITHUB_REF_NAME
+          }
+          "RELEASE_TAG=v$version" >> $env:GITHUB_ENV
+
+      - name: Test and build Windows x64
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo +stable test --locked
+          cargo +stable build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Stage portable executable and checksum
+        run: |
+          $exe = 'fingerprint-windows-x64.exe'
+          Copy-Item target/x86_64-pc-windows-msvc/release/fingerprint.exe $exe
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $exe" | Set-Content "$exe.sha256" -Encoding ascii
+
+      - name: Commit version and create tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sha = $env:GITHUB_SHA
+          if (git diff --name-only -- Cargo.toml Cargo.lock) {
+            # GitHub attributes the commit to the workflow and rejects a stale master.
+            $files = foreach ($path in 'Cargo.toml', 'Cargo.lock') {
+              $bytes = [IO.File]::ReadAllBytes((Resolve-Path $path))
+              @{ path = $path; contents = [Convert]::ToBase64String($bytes) }
+            }
+            $inputData = @{
+              branch = @{ repositoryNameWithOwner = $env:GITHUB_REPOSITORY; branchName = 'master' }
+              expectedHeadOid = $sha
+              message = @{ headline = "chore(release): prepare $env:RELEASE_TAG" }
+              fileChanges = @{ additions = $files }
+            }
+            $query = 'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}'
+            $sha = @{query=$query; variables=@{input=$inputData}} | ConvertTo-Json -Depth 8 |
+              gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid'
+          }
+          if ($sha -notmatch '^[0-9a-f]{40}$') { throw 'Missing release commit.' }
+          gh api "repos/$env:GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$env:RELEASE_TAG" -f "sha=$sha"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:RELEASE_TAG --verify-tag --generate-notes --title $env:RELEASE_TAG `
+            fingerprint-windows-x64.exe fingerprint-windows-x64.exe.sha256
