@@ -117,7 +117,7 @@ mod tests {
         let backend = Demo::new();
         let control = Control::new(|_| {});
         control.cancel();
-        assert!(backend.enroll(&Demo::unit(), 1, &control).is_err());
+        assert!(backend.enroll(&Demo::unit(), 245, &control).is_err());
         assert_eq!(backend.slots(&Demo::unit()).unwrap(), vec![2, 6, 8]);
     }
 }

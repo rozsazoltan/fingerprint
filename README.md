@@ -6,7 +6,7 @@ A small native Windows fingerprint manager built with Rust and [Rune](https://gi
 
 - Lists system-pool fingerprint readers and enrolled slots.
 - Identifies a finger once or continuously and shows its name and slot.
-- Adds a fingerprint under a unique local name, choosing the next free standard slot.
+- Adds a fingerprint under a unique local name, choosing the first free WinBio slot for an unspecified finger (245–254).
 - Renames local labels or deletes a fingerprint after explicit confirmation.
 
 Local names live in `%LOCALAPPDATA%\fingerprint\labels.json`. The app never reads raw fingerprint data. Actual enrollment and deletion use the Windows account's WinBio system pool.

@@ -273,11 +273,7 @@ impl App {
             self.status = "That name is already in use on this reader.".into();
             return;
         }
-        let Some(slot) = ENROLLABLE
-            .iter()
-            .copied()
-            .find(|slot| !existing.contains(slot))
-        else {
+        let Some(slot) = ENROLLABLE.into_iter().find(|slot| !existing.contains(slot)) else {
             self.status = "No free fingerprint slots on this reader.".into();
             return;
         };
@@ -804,13 +800,13 @@ mod tests {
         app.add("Work".into());
         assert!(app.busy && app.cancellable);
         assert!(wait_idle(&mut app), "enrollment should finish");
-        assert_eq!(app.status, "Added Work (slot 1).");
-        assert_eq!(app.prints.first(), Some(&(1, "Work".into())));
+        assert_eq!(app.status, "Added Work (slot 245).");
+        assert_eq!(app.prints.last(), Some(&(245, "Work".into())));
 
         app.test(false);
         assert!(wait_idle(&mut app), "identification should finish");
-        assert_eq!(app.matched, Some(1));
-        assert!(app.status.contains("Identified: Work"));
+        assert_eq!(app.matched, Some(2));
+        assert!(app.status.contains("Identified: Slot 2"));
         assert!(!app.cancellable);
 
         app.test(true);
