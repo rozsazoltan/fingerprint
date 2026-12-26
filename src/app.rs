@@ -110,17 +110,11 @@ impl App {
         };
         let loaded = load_readers(app.backend.as_ref());
         let refresh_error = app.install(loaded).err();
-        let mut status = if app.labels_error.is_some() {
-            app.labels_error.clone().unwrap_or_default()
-        } else if let Some(error) = refresh_error.clone() {
-            error
-        } else {
-            app.reader_summary()
+        app.status = match (app.labels_error.clone(), refresh_error) {
+            (Some(label), Some(error)) => format!("{label} {error}"),
+            (Some(error), None) | (None, Some(error)) => error,
+            (None, None) => app.reader_summary(),
         };
-        if let (Some(label), Some(error)) = (&app.labels_error, refresh_error) {
-            status = format!("{label} {error}");
-        }
-        app.status = status;
         app
     }
 
@@ -167,9 +161,9 @@ impl App {
         let tx = self.tx.clone();
         self.matched = None;
         self.status = if continuous {
-            "Continuous identification started. Touch a reader; cancel to stop.".into()
+            "Touch a reader for each test. Select Cancel to stop.".into()
         } else {
-            "Touch a fingerprint reader to identify.".into()
+            "Touch a reader to test your fingerprint.".into()
         };
         thread::spawn(move || loop {
             if let Err(error) = control.check() {
@@ -279,36 +273,32 @@ impl App {
         });
     }
 
-    pub fn rename(&mut self, slot: u8, input: String) {
+    fn enrolled_unit(&mut self, slot: u8) -> Option<Unit> {
         if self.busy {
             self.status = "Please wait for the current operation to finish.".into();
-            return;
+            return None;
         }
-        let Some(reader) = self.data.get(self.selected).cloned() else {
+        let Some(reader) = self.data.get(self.selected) else {
             self.status = "Select a reader first.".into();
-            return;
+            return None;
         };
-        if !enrolled(&reader, slot) {
+        if !reader
+            .slots
+            .as_ref()
+            .is_ok_and(|slots| slots.contains(&slot))
+        {
             self.status = format!("Slot {slot} is not enrolled on this reader.");
-            return;
+            return None;
         }
-        let Some(labels) = &self.labels else {
-            self.status = self
-                .labels_error
-                .clone()
-                .unwrap_or_else(|| "Saved names are unavailable.".into());
+        Some(reader.unit.clone())
+    }
+
+    pub fn rename(&mut self, slot: u8, input: String) {
+        let Some(unit) = self.enrolled_unit(slot) else {
             return;
         };
         let trimmed = input.trim();
-        let result = labels
-            .lock()
-            .map_err(|_| "Label storage lock failed.".to_string())
-            .and_then(|mut labels| {
-                labels
-                    .set(&reader.unit, slot, trimmed)
-                    .map_err(|error| format!("{error:#}"))
-            });
-        match result {
+        match self.set_label(&unit, slot, trimmed) {
             Ok(()) => {
                 self.rebuild_prints();
                 self.status = if trimmed.is_empty() {
@@ -322,18 +312,9 @@ impl App {
     }
 
     pub fn delete(&mut self, slot: u8) {
-        if self.busy {
-            self.status = "Please wait for the current operation to finish.".into();
-            return;
-        }
-        let Some(reader) = self.data.get(self.selected).cloned() else {
-            self.status = "Select a reader first.".into();
+        let Some(unit) = self.enrolled_unit(slot) else {
             return;
         };
-        if !enrolled(&reader, slot) {
-            self.status = format!("Slot {slot} is not enrolled on this reader.");
-            return;
-        }
         if let Err(error) = crate::bio::validate_delete(slot) {
             self.status = format!("{error:#}");
             return;
@@ -341,7 +322,6 @@ impl App {
         let _control = self.begin_job(false);
         let backend = Arc::clone(&self.backend);
         let tx = self.tx.clone();
-        let unit = reader.unit.clone();
         self.status = format!("Deleting slot {slot} from Windows…");
         thread::spawn(move || {
             let result = backend
@@ -401,7 +381,7 @@ impl App {
             } => {
                 self.finish_job();
                 let refresh_error = readers.and_then(|result| self.install(result).err());
-                let mut status = match status {
+                let status = match status {
                     EnrollStatus::Added(saved) => {
                         let label_result = self.set_label(&unit, saved, &name);
                         if let Some(index) = self.data.iter().position(|reader| reader.unit == unit)
@@ -425,10 +405,7 @@ impl App {
                     }
                     EnrollStatus::Failed(error) => error,
                 };
-                if let Some(error) = refresh_error {
-                    status = format!("{status} Reader refresh failed: {error}");
-                }
-                self.status = status;
+                self.report_result(status, refresh_error);
             }
             Message::Identified {
                 result,
@@ -439,45 +416,47 @@ impl App {
                     self.finish_job();
                 }
                 let refresh_error = readers.and_then(|result| self.install(result).err());
-                let mut status = match result {
+                let status = match result {
                     Ok(Identification::Matched { unit, slot }) => {
                         if let Some(index) =
                             self.data.iter().position(|reader| reader.unit.id == unit)
                         {
                             let found = self.data[index].unit.clone();
                             let name = self.label_name(&found, slot);
-                            let title = found.title();
                             self.selected = index;
                             self.matched = Some(slot);
                             self.rebuild_prints();
-                            format!("Identified: {name} — {title}, reader {unit}, slot {slot} (0x{slot:02X})")
+                            if name == format!("Slot {slot}") {
+                                format!("Identified: {name}")
+                            } else {
+                                format!("Identified: {name} (slot {slot})")
+                            }
                         } else {
                             self.matched = None;
-                            format!("Matched reader {unit}, slot {slot}, but it is not in the reader list. Refresh and try again.")
+                            format!("Finger detected, but its reader #{unit} is missing from the list. Refresh and try again.")
                         }
                     }
                     Ok(Identification::NoMatch) => {
-                        "No match: fingerprint not recognized by WinBio.".into()
+                        self.matched = None;
+                        "Finger detected, but it is not saved on this reader.".into()
                     }
                     Ok(Identification::BadCapture(code)) => {
+                        self.matched = None;
                         format!(
-                            "Bad capture: {} ({code}). Lift your finger and try again.",
+                            "Finger detected, but the scan failed: {} ({code}). Lift your finger and try again.",
                             crate::bio::reject_hint(code)
                         )
                     }
                     Ok(Identification::OtherAccount) => {
                         self.matched = None;
-                        "Matched a fingerprint enrolled to another Windows account. No identity shown.".into()
+                        "Finger detected, but it is saved to another Windows account.".into()
                     }
                     Err(error) if error.contains("Operation cancelled") => {
                         "Identification cancelled.".into()
                     }
                     Err(error) => format!("Identification failed: {error}"),
                 };
-                if let Some(error) = refresh_error {
-                    status = format!("{status} Reader refresh failed: {error}");
-                }
-                self.status = status;
+                self.report_result(status, refresh_error);
             }
             Message::Deleted {
                 unit,
@@ -488,7 +467,7 @@ impl App {
                 self.finish_job();
                 let name = self.label_name(&unit, slot);
                 let refresh_error = self.install(readers).err();
-                let mut status = match result {
+                let status = match result {
                     Ok(()) => {
                         let cleanup = self.remove_label(&unit, slot);
                         self.rebuild_prints();
@@ -500,12 +479,16 @@ impl App {
                     }
                     Err(error) => format!("Deletion failed: {error}"),
                 };
-                if let Some(error) = refresh_error {
-                    status = format!("{status} Reader refresh failed: {error}");
-                }
-                self.status = status;
+                self.report_result(status, refresh_error);
             }
         }
+    }
+
+    fn report_result(&mut self, status: String, refresh_error: Option<String>) {
+        self.status = match refresh_error {
+            Some(error) => format!("{status} Reader refresh failed: {error}"),
+            None => status,
+        };
     }
 
     fn install(&mut self, result: Result<Vec<Reader>, String>) -> Result<(), String> {
@@ -544,7 +527,7 @@ impl App {
         } else if self.data.iter().any(|reader| reader.slots.is_err()) {
             "Some readers could not be read. Select another reader or refresh.".into()
         } else {
-            "Ready. Select a reader to manage its fingerprints.".into()
+            "Ready".into()
         }
     }
 
@@ -556,10 +539,11 @@ impl App {
     }
 
     fn set_label(&self, unit: &Unit, slot: u8, name: &str) -> Result<(), String> {
-        let labels = self
-            .labels
-            .as_ref()
-            .ok_or_else(|| "Saved names are unavailable.".to_string())?;
+        let labels = self.labels.as_ref().ok_or_else(|| {
+            self.labels_error
+                .clone()
+                .unwrap_or_else(|| "Saved names are unavailable.".into())
+        })?;
         let mut labels = labels
             .lock()
             .map_err(|_| "Label storage lock failed.".to_string())?;
@@ -593,13 +577,6 @@ fn load_readers(backend: &dyn Backend) -> Result<Vec<Reader>, String> {
             Reader { unit, slots }
         })
         .collect())
-}
-
-fn enrolled(reader: &Reader, slot: u8) -> bool {
-    reader
-        .slots
-        .as_ref()
-        .is_ok_and(|slots| slots.contains(&slot))
 }
 
 fn enroll(
