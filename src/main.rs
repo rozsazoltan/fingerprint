@@ -2,6 +2,7 @@ mod app;
 mod bio;
 mod labels;
 mod ui;
+mod update;
 
 const APP_ID: &str = "net.datarose.fingerprint";
 

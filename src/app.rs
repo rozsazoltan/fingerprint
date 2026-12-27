@@ -80,6 +80,7 @@ pub struct App {
     pub busy: bool,
     pub cancellable: bool,
     pub demo: bool,
+    pub updates: crate::update::Updates,
 
     backend: Arc<dyn Backend>,
     labels: Option<Arc<Mutex<Labels>>>,
@@ -125,6 +126,7 @@ impl App {
             busy: false,
             cancellable: false,
             demo,
+            updates: crate::update::Updates::new(demo),
             backend,
             labels,
             labels_error,
@@ -161,7 +163,8 @@ impl App {
             changed = true;
             self.handle(message);
         }
-        changed
+        let idle = !self.busy && self.enrollment().is_none();
+        self.updates.poll(idle) || changed
     }
 
     pub fn select(&mut self, reader: usize) {
@@ -764,6 +767,7 @@ mod tests {
             busy: false,
             cancellable: false,
             demo: true,
+            updates: crate::update::Updates::new(true),
             backend,
             labels: Some(Arc::new(Mutex::new(Labels::open(true).unwrap()))),
             labels_error: None,
