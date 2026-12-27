@@ -1,4 +1,4 @@
-//! The Rune desktop interface: a quiet blue/black manager for readers, saved fingerprints,
+//! The Rune desktop interface: a quiet OLED-black manager for readers, saved fingerprints,
 //! naming and identification tests.
 
 use crate::app::App;
@@ -43,6 +43,7 @@ struct Palette {
     faint: Color,
     accent: Color,
     accent_ink: Color,
+    success: Color,
     danger: Color,
     danger_ink: Color,
     art: Color,
@@ -50,18 +51,19 @@ struct Palette {
 
 fn palette() -> Palette {
     Palette {
-        bg: Color::srgb(0x0B0F14),
-        sidebar: Color::srgb(0x0D1219),
-        panel: Color::srgb(0x121923),
-        panel_hover: Color::srgb(0x182231),
-        line: Color::srgb(0x263140),
-        line_soft: Color::srgb(0x1A2430),
-        input: Color::srgb(0x0A0F16),
-        text: Color::srgb(0xE9EFF8),
-        muted: Color::srgb(0x8C99AB),
-        faint: Color::srgb(0x5B6879),
-        accent: Color::srgb(0x4B9BFF),
-        accent_ink: Color::srgb(0xFFFFFF),
+        bg: Color::BLACK,
+        sidebar: Color::srgb(0x090909),
+        panel: Color::srgb(0x161616),
+        panel_hover: Color::srgb(0x222222),
+        line: Color::srgb(0x353535),
+        line_soft: Color::srgb(0x262626),
+        input: Color::srgb(0x101010),
+        text: Color::srgb(0xF2F2F2),
+        muted: Color::srgb(0xB0B0B0),
+        faint: Color::srgb(0x909090),
+        accent: Color::srgb(0xEEEEEE),
+        accent_ink: Color::srgb(0x111111),
+        success: Color::srgb(0x36D58B),
         danger: Color::srgb(0xE5484D),
         danger_ink: Color::srgb(0xFFFFFF),
         art: Color::srgb(0x414141).alpha(0.07),
@@ -76,6 +78,8 @@ struct RenameDraft {
 }
 
 struct Local {
+    caret: Option<(String, f64)>,
+    caret_visible: bool,
     add_draft: String,
     rename: Option<RenameDraft>,
     pending_delete: Option<(u8, String)>,
@@ -85,6 +89,8 @@ struct Local {
 impl Local {
     const fn new() -> Self {
         Self {
+            caret: None,
+            caret_visible: true,
             add_draft: String::new(),
             rename: None,
             pending_delete: None,
@@ -93,6 +99,7 @@ impl Local {
     }
 
     fn reset(&mut self) {
+        self.caret = None;
         self.add_draft.clear();
         self.rename = None;
         self.pending_delete = None;
@@ -246,8 +253,22 @@ pub fn run() {
     });
 }
 
-fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let changed = s.poll();
+    let blink = LOCAL.with_borrow_mut(|local| {
+        let Some((_, next)) = &mut local.caret else {
+            return false;
+        };
+        if *next == 0.0 {
+            *next = now + 0.5;
+        }
+        if now < *next {
+            return false;
+        }
+        *next = now + 0.5;
+        local.caret_visible = !local.caret_visible;
+        true
+    });
     let enrolling = s.enrollment().is_some();
     let wait = if enrolling {
         33
@@ -257,7 +278,7 @@ fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
         250
     };
     tx.wake_after_key(WakeKey::new(1), Duration::from_millis(wait));
-    changed || enrolling
+    changed || enrolling || blink
 }
 
 fn view(s: &App, _cx: &mut Cx<App>) -> El {
@@ -393,14 +414,7 @@ fn enrollment_view(s: &App, enrollment: &crate::app::EnrollmentView, p: &Palette
                 ),
         );
     if s.cancellable && !enrollment.saved {
-        content = content.child(small_button(
-            "cancel-test",
-            "Cancel",
-            ButtonKind::Quiet,
-            p,
-            false,
-            |s| s.cancel(),
-        ));
+        content = content.child(cancel_button("cancel-test", p, false, |s| s.cancel()));
     }
 
     col()
@@ -452,6 +466,46 @@ fn sidebar(s: &App, p: &Palette) -> El {
     } else {
         "Names stay on this PC."
     };
+    let update_status = s.updates.status();
+    let update_working = s.updates.working();
+    let checks_remaining = s.updates.remaining();
+    let update_available = s.updates.available().is_some();
+    let mut updates = col()
+        .key("updates")
+        .w_full()
+        .gap(6.0)
+        .px(8.0)
+        .child(text("UPDATES").font(LABEL).color(p.faint))
+        .child(text(update_status).font(SMALL).color(p.muted).wrap())
+        .child(
+            text(format!("{checks_remaining} manual checks remaining"))
+                .font(SMALL)
+                .color(p.faint),
+        )
+        .child(
+            button(
+                "check-updates",
+                "Check for updates",
+                ButtonKind::Secondary,
+                p,
+                update_working || checks_remaining == 0,
+                |s| s.updates.check(),
+            )
+            .w_full(),
+        );
+    if update_available {
+        updates = updates.child(
+            button(
+                "install-update",
+                "Update and restart",
+                ButtonKind::Primary,
+                p,
+                update_working || s.busy || s.enrollment().is_some(),
+                |s| s.updates.install(),
+            )
+            .w_full(),
+        );
+    }
 
     let mut brand = row()
         .key("brand")
@@ -500,6 +554,7 @@ fn sidebar(s: &App, p: &Palette) -> El {
         )
         .child(list)
         .child(text(note).font(SMALL).color(p.faint).wrap())
+        .child(updates)
         .child(
             button(
                 "refresh-readers",
@@ -566,7 +621,7 @@ fn reader_item(i: usize, name: &String, s: &App, p: &Palette) -> El {
         .child(
             el().size(6.0, 6.0)
                 .radius(3.0)
-                .fill(if on { p.accent } else { p.faint.alpha(0.5) })
+                .fill(p.success)
                 .a11y_hidden(),
         )
         .child(
@@ -591,26 +646,7 @@ fn reader_item(i: usize, name: &String, s: &App, p: &Palette) -> El {
 // ------------------------------------------------------------------ main panel
 
 fn main_panel(s: &App, p: &Palette, lv: &LocalView) -> El {
-    let mut main = col()
-        .key("main")
-        .grow(1.0)
-        .h_full()
-        .min_h(0.0)
-        .fill(p.bg)
-        .child(
-            el().key("bg-glow")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radial_gradient(
-                    [0.82, 0.30],
-                    [430.0, 360.0],
-                    [
-                        (0.0, p.accent.alpha(0.11)),
-                        (0.45, p.accent.alpha(0.035)),
-                        (1.0, Color::TRANSPARENT),
-                    ],
-                )
-                .a11y_hidden(),
-        );
+    let mut main = col().key("main").grow(1.0).h_full().min_h(0.0).fill(p.bg);
 
     if let Some(image) = art_image() {
         main = main.child(
@@ -723,10 +759,10 @@ fn status_tone(s: &App) -> Tone {
     {
         return Tone::Success;
     }
-    if status.starts_with("Ready")
-        || status == "Identification cancelled."
-        || status == "Enrollment cancelled."
-    {
+    if status == "Ready" && !s.readers.is_empty() {
+        return Tone::Success;
+    }
+    if status == "Identification cancelled." || status == "Enrollment cancelled." {
         return Tone::Idle;
     }
     Tone::Error
@@ -734,7 +770,7 @@ fn status_tone(s: &App) -> Tone {
 
 fn test_section(s: &App, p: &Palette) -> El {
     let (dot, ink) = match status_tone(s) {
-        Tone::Success => (p.accent, p.text),
+        Tone::Success => (p.success, p.text),
         Tone::Busy => (p.accent.mix(Color::WHITE, 0.15), p.text),
         Tone::Error => (p.danger, p.danger.mix(Color::WHITE, 0.35)),
         Tone::Idle => (p.faint, p.muted),
@@ -766,14 +802,9 @@ fn test_section(s: &App, p: &Palette) -> El {
                     s.busy,
                     |s| s.test(true),
                 ))
-                .child(button(
-                    "cancel-test",
-                    "Cancel",
-                    ButtonKind::Quiet,
-                    p,
-                    !s.cancellable,
-                    |s| s.cancel(),
-                )),
+                .child(cancel_button("cancel-test", p, !s.cancellable, |s| {
+                    s.cancel()
+                })),
         )
         .child(
             row()
@@ -960,20 +991,20 @@ fn print_row(slot: u8, name: &String, s: &App, p: &Palette, lv: &LocalView) -> E
         .center_y()
         .radius(10.0)
         .fill(if matched {
-            p.panel.mix(p.accent, 0.07)
+            p.panel.mix(p.success, 0.07)
         } else {
             p.panel
         })
         .border(
             1.0,
             if matched {
-                p.accent.alpha(0.35)
+                p.success.alpha(0.35)
             } else {
                 p.line_soft
             },
         )
         .hover_fill(if matched {
-            p.panel.mix(p.accent, 0.11)
+            p.panel.mix(p.success, 0.11)
         } else {
             p.panel_hover
         });
@@ -990,7 +1021,12 @@ fn print_row(slot: u8, name: &String, s: &App, p: &Palette, lv: &LocalView) -> E
     card = card.child(title);
 
     if matched {
-        card = card.child(el().size(6.0, 6.0).radius(3.0).fill(p.accent).a11y_hidden());
+        card = card.child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(p.success)
+                .a11y_hidden(),
+        );
     }
 
     card.child(small_button(
@@ -1027,7 +1063,7 @@ fn rename_card(slot: u8, s: &App, p: &Palette, lv: &LocalView) -> El {
                 .w_full()
                 .gap(10.0)
                 .center_y()
-                .child(slot_badge(slot, true, p))
+                .child(slot_badge(slot, false, p))
                 .child(
                     input_field(
                         &format!("rename-input-{slot}"),
@@ -1054,14 +1090,9 @@ fn rename_card(slot: u8, s: &App, p: &Palette, lv: &LocalView) -> El {
                         .color(p.faint)
                         .grow(1.0),
                 )
-                .child(small_button(
-                    "rename-cancel",
-                    "Cancel",
-                    ButtonKind::Quiet,
-                    p,
-                    s.busy,
-                    |_| clear_rename(),
-                ))
+                .child(cancel_button("rename-cancel", p, s.busy, |_| {
+                    clear_rename()
+                }))
                 .child(small_button(
                     "rename-save",
                     "Save",
@@ -1078,24 +1109,24 @@ fn slot_badge(slot: u8, active: bool, p: &Palette) -> El {
         .radius(7.0)
         .center()
         .fill(if active {
-            p.accent.alpha(0.16)
+            p.success.alpha(0.16)
         } else {
             p.sidebar
         })
         .border(
             1.0,
             if active {
-                p.accent.alpha(0.4)
+                p.success.alpha(0.4)
             } else {
                 p.line_soft
             },
         )
         .a11y_hidden()
-        .child(
-            text(format!("{slot:02}"))
-                .font(MONO)
-                .color(if active { p.accent } else { p.muted }),
-        )
+        .child(text(format!("{slot:02}")).font(MONO).color(if active {
+            p.success
+        } else {
+            p.muted
+        }))
 }
 
 // ------------------------------------------------------------------ input
@@ -1111,17 +1142,30 @@ fn input_field(
     p: &Palette,
     handler: impl Fn(&mut App, &KeyEvent) -> bool + 'static,
 ) -> El {
+    let visible = !disabled
+        && LOCAL
+            .with_borrow(|l| l.caret_visible && l.caret.as_ref().is_some_and(|(k, _)| k == key));
+    let cursor = el()
+        .key(format!("{key}-caret-{}", value.len()))
+        .size(2.0, 18.0)
+        .fill(p.accent.alpha(if visible { 1.0 } else { 0.0 }));
     let content = if value.is_empty() {
-        text(placeholder.to_string())
-            .font(BODY)
-            .color(p.faint)
-            .grow(1.0)
+        row()
+            .center_y()
+            .child(cursor)
+            .child(text(placeholder.to_string()).font(BODY).color(p.faint))
     } else {
-        text(value.to_string())
-            .font(BODY)
-            .color(if disabled { p.muted } else { p.text })
-            .grow(1.0)
+        row()
+            .center_y()
+            .gap(1.0)
+            .child(text(value.to_string()).font(BODY).color(if disabled {
+                p.muted
+            } else {
+                p.text
+            }))
+            .child(cursor)
     };
+    let field = key.to_owned();
 
     row()
         .key(key)
@@ -1147,7 +1191,25 @@ fn input_field(
         } else {
             p.muted.alpha(0.6)
         })
-        .on_key(move |s: &mut App, ev: &KeyEvent, _tx: &mut Tx| handler(s, ev))
+        .on_focus_change(move |_: &mut App, active, _| {
+            LOCAL.with_borrow_mut(|l| {
+                if active {
+                    l.caret = Some((field.clone(), 0.0));
+                    l.caret_visible = true;
+                } else if l.caret.as_ref().is_some_and(|(k, _)| k == &field) {
+                    l.caret = None;
+                }
+            });
+        })
+        .on_key(move |s: &mut App, ev: &KeyEvent, _tx: &mut Tx| {
+            LOCAL.with_borrow_mut(|l| {
+                if let Some((_, next)) = &mut l.caret {
+                    *next = 0.0;
+                    l.caret_visible = true;
+                }
+            });
+            handler(s, ev)
+        })
         .child(el().grow(1.0).a11y_hidden().child(content))
 }
 
@@ -1266,6 +1328,41 @@ enum ButtonKind {
     Quiet,
     Danger,
     DangerQuiet,
+}
+
+fn cancel_button(
+    key: &str,
+    p: &Palette,
+    disabled: bool,
+    cancel: impl Fn(&mut App) + 'static,
+) -> El {
+    let red = p.danger.mix(Color::WHITE, 0.22);
+    let ink = if disabled { red.alpha(0.46) } else { red };
+    let button = el()
+        .key(key)
+        .role("button")
+        .label("Cancel")
+        .focusable(!disabled)
+        .disabled(disabled)
+        .size(30.0, 30.0)
+        .radius(15.0)
+        .border(1.0, ink)
+        .fill(ink.alpha(if disabled { 0.04 } else { 0.12 }))
+        .center()
+        .child(
+            text("×")
+                .font(TextStyle::new(19.0, 500.0))
+                .color(ink)
+                .a11y_hidden(),
+        );
+    if disabled {
+        button
+    } else {
+        button
+            .hover_fill(red.alpha(0.22))
+            .press_fill(red.alpha(0.32))
+            .on_press(cancel)
+    }
 }
 
 fn button(

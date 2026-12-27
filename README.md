@@ -43,6 +43,21 @@ Pushing a `v*` tag validates both files without bumping the version.
 Each GitHub Release includes `fingerprint-windows-x64.exe` and its `.sha256`
 file. Compare the digest with `Get-FileHash .\fingerprint-windows-x64.exe`.
 
+## In-app updates
+
+On Windows x64, Fingerprint checks the latest GitHub Release in the background
+on the first launch of each local day. A failed request counts for that day.
+**Check for updates** allows two additional checks per launch. The app stores
+the day and the last available version in `%LOCALAPPDATA%\fingerprint`.
+Demo mode stays offline.
+
+**Update and restart** downloads the portable executable using Windows'
+`curl.exe`, verifies its SHA-256 against the release checksum and waits for
+reader operations to finish. The app folder must be writable. The previous
+executable stays in a `fingerprint-backup-*` folder beside the app. If Windows
+cannot launch the replacement, Fingerprint attempts to restore the previous
+executable. The checksum protects against corruption, not a compromised release.
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).
