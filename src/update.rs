@@ -198,7 +198,7 @@ impl Updates {
     pub fn new(demo: bool) -> Self {
         let mut state = Self {
             remaining: 2,
-            message: format!("v{VERSION}"),
+            message: String::new(),
             tag: None,
             worker: None,
             ready: None,
@@ -220,14 +220,12 @@ impl Updates {
                 }
             }
         }
-        if demo {
-            state.message = "Demo · offline".into();
-        }
         state
     }
 
     pub fn status(&self) -> String {
         match &self.tag {
+            Some(tag) if self.message.is_empty() => format!("{tag} available"),
             Some(tag) => format!("{tag} available · {}", self.message),
             None => self.message.clone(),
         }
@@ -286,11 +284,7 @@ impl Updates {
                             self.tag.as_deref().unwrap_or_default(),
                         );
                     }
-                    self.message = if self.tag.is_some() {
-                        format!("v{VERSION}")
-                    } else {
-                        format!("v{VERSION} · Up to date")
-                    };
+                    self.message.clear();
                 }
                 Some(Outcome::Downloaded(file)) => {
                     self.ready = Some(file);
