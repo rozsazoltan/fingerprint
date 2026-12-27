@@ -13,7 +13,22 @@ Local names live in `%LOCALAPPDATA%\fingerprint\labels.json`. The app never read
 
 ## Run
 
-Requires Windows 10/11, a Windows-compatible fingerprint reader, Rust, and the Visual Studio C++ build tools.
+On Windows 10/11 x64, download `fingerprint-windows-x64.exe` from the
+[latest release](https://github.com/rozsazoltan/fingerprint/releases/latest)
+and open it directly. No installer, terminal or Rust toolchain is required.
+Use a Windows-compatible fingerprint reader. Local labels and update settings
+stay in your Windows profile, not beside the executable.
+
+If you already use [bin](https://github.com/marcosnils/bin), you can instead
+select the Windows executable explicitly:
+
+```powershell
+bin install --name fingerprint-windows-x64.exe github.com/rozsazoltan/fingerprint
+```
+
+### Build from source
+
+Requires Rust and the Visual Studio C++ build tools.
 
 ```powershell
 cargo run --release
@@ -47,7 +62,8 @@ file. Compare the digest with `Get-FileHash .\fingerprint-windows-x64.exe`.
 
 On Windows x64, Fingerprint checks the latest GitHub Release in the background
 on the first launch of each local day. A failed request counts for that day.
-**Check for updates** allows two additional checks per launch. The app stores
+The **Check for updates** icon allows two additional checks per launch.
+Hover over it to see how many checks remain. The app stores
 the day and the last available version in `%LOCALAPPDATA%\fingerprint`.
 Demo mode stays offline.
 

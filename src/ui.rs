@@ -112,11 +112,52 @@ thread_local! {
     static ART: RefCell<Option<Artwork>> = const { RefCell::new(None) };
 }
 
+#[derive(Clone, Copy)]
+enum Icon {
+    Refresh,
+    Rotate,
+    Plus,
+    Pencil,
+    Trash,
+}
+
+const ICON_BODIES: [&str; 5] = [
+    r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#,
+    r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#,
+    r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
+    r#"<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>"#,
+    r#"<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>"#,
+];
+
+impl Icon {
+    fn index(self) -> usize {
+        match self {
+            Icon::Refresh => 0,
+            Icon::Rotate => 1,
+            Icon::Plus => 2,
+            Icon::Pencil => 3,
+            Icon::Trash => 4,
+        }
+    }
+
+    fn fallback(self) -> &'static str {
+        match self {
+            Icon::Refresh => "↻",
+            Icon::Rotate => "⟳",
+            Icon::Plus => "+",
+            Icon::Pencil => "✎",
+            Icon::Trash => "×",
+        }
+    }
+}
+
 struct Artwork {
     _cache: ImageCache,
     image: Image,
     ridges: [Image; 10],
     _ridge_svgs: [String; 10],
+    icons: [Image; 5],
+    _icon_svgs: [String; 5],
 }
 
 fn art_image() -> Option<Image> {
@@ -145,15 +186,26 @@ fn art_image() -> Option<Image> {
                 )
             });
             let ridges = std::array::from_fn(|index| cache.load(ridge_svgs[index].as_bytes()));
+            let icon_svgs = ICON_BODIES.map(|body| {
+                format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 24 24\"><g fill=\"none\" stroke=\"#fff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{body}</g></svg>"
+                )
+            });
+            let icons = std::array::from_fn(|index| cache.load(icon_svgs[index].as_bytes()));
             let _ = image.wait();
             for ridge in &ridges {
                 let _ = ridge.wait();
+            }
+            for icon in &icons {
+                let _ = icon.wait();
             }
             *slot = Some(Artwork {
                 _cache: cache,
                 image,
                 ridges,
                 _ridge_svgs: ridge_svgs,
+                icons,
+                _icon_svgs: icon_svgs,
             });
         }
         slot.as_ref().map(|art| art.image.clone())
@@ -165,6 +217,14 @@ fn ridge_image(index: usize) -> Option<Image> {
         cell.borrow()
             .as_ref()
             .and_then(|art| art.ridges.get(index).cloned())
+    })
+}
+
+fn icon_image(icon: Icon) -> Option<Image> {
+    ART.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|art| art.icons.get(icon.index()).cloned())
     })
 }
 
@@ -414,7 +474,14 @@ fn enrollment_view(s: &App, enrollment: &crate::app::EnrollmentView, p: &Palette
                 ),
         );
     if s.cancellable && !enrollment.saved {
-        content = content.child(cancel_button("cancel-test", p, false, |s| s.cancel()));
+        content = content.child(button(
+            "cancel-test",
+            "Cancel",
+            ButtonKind::Secondary,
+            p,
+            false,
+            |s| s.cancel(),
+        ));
     }
 
     col()
@@ -470,29 +537,58 @@ fn sidebar(s: &App, p: &Palette) -> El {
     let update_working = s.updates.working();
     let checks_remaining = s.updates.remaining();
     let update_available = s.updates.available().is_some();
+    let update_message = update_status.trim();
+    let checks_hint = match checks_remaining {
+        0 => "No manual checks remaining".to_string(),
+        1 => "1 manual check remaining".to_string(),
+        n => format!("{n} manual checks remaining"),
+    };
     let mut updates = col()
         .key("updates")
         .w_full()
-        .gap(6.0)
+        .gap(8.0)
         .px(8.0)
-        .child(text("UPDATES").font(LABEL).color(p.faint))
-        .child(text(update_status).font(SMALL).color(p.muted).wrap())
         .child(
-            text(format!("{checks_remaining} manual checks remaining"))
-                .font(SMALL)
-                .color(p.faint),
+            row()
+                .key("sidebar-meta")
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(text(note).font(SMALL).color(p.faint).grow(1.0).wrap())
+                .child(text(env!("CARGO_PKG_VERSION")).font(SMALL).color(p.faint)),
         )
         .child(
-            button(
-                "check-updates",
-                "Check for updates",
-                ButtonKind::Secondary,
-                p,
-                update_working || checks_remaining == 0,
-                |s| s.updates.check(),
-            )
-            .w_full(),
+            row()
+                .key("sidebar-actions")
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(icon_button(
+                    "check-updates",
+                    Icon::Refresh,
+                    "Check for updates",
+                    &format!("Check for updates · {checks_hint}"),
+                    ButtonKind::Quiet,
+                    p,
+                    update_working || checks_remaining == 0,
+                    34.0,
+                    |s: &mut App| s.updates.check(),
+                ))
+                .child(icon_button(
+                    "refresh-readers",
+                    Icon::Rotate,
+                    "Refresh readers",
+                    "Refresh readers",
+                    ButtonKind::Quiet,
+                    p,
+                    s.busy,
+                    34.0,
+                    |s: &mut App| s.refresh(),
+                )),
         );
+    if !update_message.is_empty() {
+        updates = updates.child(text(update_message).font(SMALL).color(p.muted).wrap());
+    }
     if update_available {
         updates = updates.child(
             button(
@@ -553,19 +649,7 @@ fn sidebar(s: &App, p: &Palette) -> El {
                 ),
         )
         .child(list)
-        .child(text(note).font(SMALL).color(p.faint).wrap())
         .child(updates)
-        .child(
-            button(
-                "refresh-readers",
-                "Refresh readers",
-                ButtonKind::Secondary,
-                p,
-                s.busy,
-                |s| s.refresh(),
-            )
-            .w_full(),
-        )
 }
 
 fn glyph(size: f32) -> El {
@@ -692,6 +776,16 @@ fn main_panel(s: &App, p: &Palette, lv: &LocalView) -> El {
             )
             .child(prints),
     )
+    .child(
+        row()
+            .key("creator-credit")
+            .w_full()
+            .h(24.0)
+            .px(32.0)
+            .center_y()
+            .child(spacer())
+            .child(text("Rózsa Zoltán").font(SMALL).color(p.faint)),
+    )
 }
 
 fn selected_reader(s: &App) -> Option<&String> {
@@ -802,9 +896,18 @@ fn test_section(s: &App, p: &Palette) -> El {
                     s.busy,
                     |s| s.test(true),
                 ))
-                .child(cancel_button("cancel-test", p, !s.cancellable, |s| {
-                    s.cancel()
-                })),
+                .child(if s.cancellable {
+                    button(
+                        "cancel-test",
+                        "Cancel",
+                        ButtonKind::Secondary,
+                        p,
+                        false,
+                        |s| s.cancel(),
+                    )
+                } else {
+                    el().key("cancel-test-hidden").a11y_hidden()
+                }),
         )
         .child(
             row()
@@ -864,12 +967,15 @@ fn add_row(s: &App, p: &Palette, lv: &LocalView) -> El {
             )
             .grow(1.0),
         )
-        .child(button(
+        .child(icon_button(
             "add-fingerprint",
-            "Add",
+            Icon::Plus,
+            "Add fingerprint",
+            "Add fingerprint",
             ButtonKind::Primary,
             p,
             !can_add,
+            34.0,
             submit_add,
         ))
 }
@@ -1029,20 +1135,26 @@ fn print_row(slot: u8, name: &String, s: &App, p: &Palette, lv: &LocalView) -> E
         );
     }
 
-    card.child(small_button(
+    card.child(icon_button(
         &format!("rename-{slot}"),
+        Icon::Pencil,
+        "Rename",
         "Rename",
         ButtonKind::Quiet,
         p,
         s.busy,
+        30.0,
         move |_| open_rename(slot, rename_name.clone()),
     ))
-    .child(small_button(
+    .child(icon_button(
         &format!("delete-{slot}"),
+        Icon::Trash,
+        "Delete",
         "Delete",
         ButtonKind::DangerQuiet,
         p,
         s.busy,
+        30.0,
         move |_| request_delete(slot, delete_name.clone()),
     ))
 }
@@ -1090,9 +1202,16 @@ fn rename_card(slot: u8, s: &App, p: &Palette, lv: &LocalView) -> El {
                         .color(p.faint)
                         .grow(1.0),
                 )
-                .child(cancel_button("rename-cancel", p, s.busy, |_| {
-                    clear_rename()
-                }))
+                .child(small_button(
+                    "rename-cancel",
+                    "Cancel",
+                    ButtonKind::Secondary,
+                    p,
+                    s.busy,
+                    |_| {
+                        clear_rename();
+                    },
+                ))
                 .child(small_button(
                     "rename-save",
                     "Save",
@@ -1330,41 +1449,6 @@ enum ButtonKind {
     DangerQuiet,
 }
 
-fn cancel_button(
-    key: &str,
-    p: &Palette,
-    disabled: bool,
-    cancel: impl Fn(&mut App) + 'static,
-) -> El {
-    let red = p.danger.mix(Color::WHITE, 0.22);
-    let ink = if disabled { red.alpha(0.46) } else { red };
-    let button = el()
-        .key(key)
-        .role("button")
-        .label("Cancel")
-        .focusable(!disabled)
-        .disabled(disabled)
-        .size(30.0, 30.0)
-        .radius(15.0)
-        .border(1.0, ink)
-        .fill(ink.alpha(if disabled { 0.04 } else { 0.12 }))
-        .center()
-        .child(
-            text("×")
-                .font(TextStyle::new(19.0, 500.0))
-                .color(ink)
-                .a11y_hidden(),
-        );
-    if disabled {
-        button
-    } else {
-        button
-            .hover_fill(red.alpha(0.22))
-            .press_fill(red.alpha(0.32))
-            .on_press(cancel)
-    }
-}
-
 fn button(
     key: &str,
     label: &str,
@@ -1389,20 +1473,31 @@ fn small_button(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn button_with(
-    key: &str,
-    label: &str,
+fn icon_view(icon: Icon, size: f32, color: Color) -> El {
+    if let Some(image) = icon_image(icon) {
+        el().size(size, size)
+            .pixels_fit(image.pixels(), SurfaceFit::Fit)
+            .pixels_tint(color)
+            .a11y_hidden()
+    } else {
+        el().size(size, size)
+            .center()
+            .child(
+                text(icon.fallback())
+                    .font(BTN_SMALL)
+                    .color(color)
+                    .a11y_hidden(),
+            )
+            .a11y_hidden()
+    }
+}
+
+fn button_colors(
     kind: ButtonKind,
     p: &Palette,
     disabled: bool,
-    height: f32,
-    pad_x: f32,
-    style: TextStyle,
-    on_press: impl Fn(&mut App) + 'static,
-) -> El {
-    let (fill, hover, press, ink, border): (Color, Color, Color, Color, Option<Color>) = if disabled
-    {
+) -> (Color, Color, Color, Color, Option<Color>) {
+    if disabled {
         match kind {
             ButtonKind::Primary => (p.panel, p.panel, p.panel, p.faint, Some(p.line_soft)),
             ButtonKind::Secondary => (
@@ -1472,7 +1567,62 @@ fn button_with(
                 None,
             ),
         }
-    };
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_button(
+    key: &str,
+    icon: Icon,
+    label: &str,
+    help: &str,
+    kind: ButtonKind,
+    p: &Palette,
+    disabled: bool,
+    size: f32,
+    on_press: impl Fn(&mut App) + 'static,
+) -> El {
+    let (fill, hover, press, ink, border) = button_colors(kind, p, disabled);
+    let mut b = el()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .help(help.to_string())
+        .focusable(!disabled)
+        .disabled(disabled)
+        .size(size, size)
+        .radius(8.0)
+        .fill(fill)
+        .hover_fill(hover)
+        .press_fill(press)
+        .press_scale(0.985)
+        .center()
+        .child(icon_view(icon, 16.0, ink));
+    if let Some(line) = border {
+        b = b
+            .border(1.0, line)
+            .hover_border(if disabled { line } else { line.mix(ink, 0.25) });
+    }
+    if disabled {
+        b
+    } else {
+        b.on_press(move |s: &mut App| on_press(s))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn button_with(
+    key: &str,
+    label: &str,
+    kind: ButtonKind,
+    p: &Palette,
+    disabled: bool,
+    height: f32,
+    pad_x: f32,
+    style: TextStyle,
+    on_press: impl Fn(&mut App) + 'static,
+) -> El {
+    let (fill, hover, press, ink, border) = button_colors(kind, p, disabled);
 
     let mut b = row()
         .key(key)
